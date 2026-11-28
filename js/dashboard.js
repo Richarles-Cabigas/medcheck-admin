@@ -1071,8 +1071,23 @@ const deactivationDenyBtn = document.getElementById("deactivation-deny-btn");
 async function openDeactivationPanel(d) {
   activeDeactivationUid = d.uid;
   deactivationNameEl.textContent = d.name;
-  deactivationReasonEl.textContent = d.deactivationRequest?.reason || "—";
-  deactivationReturnDateInput.value = "";
+  const req = d.deactivationRequest || {};
+  let reasonText = req.reason || "—";
+  if (req.returnDate) {
+    const requestedStr = new Date(req.returnDate).toLocaleDateString(
+      undefined,
+      {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+      },
+    );
+    reasonText += ` (doctor requested return: ${requestedStr})`;
+  }
+  deactivationReasonEl.textContent = reasonText;
+  deactivationReturnDateInput.value = req.returnDate
+    ? new Date(req.returnDate).toISOString().slice(0, 10)
+    : "";
   deactivationAdminNote.value = "";
 
   const maxDate = new Date();
