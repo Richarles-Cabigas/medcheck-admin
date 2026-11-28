@@ -33,6 +33,7 @@ let doctorsSearchTerm = "";
 let activeRenewalTab = "awaiting-upload";
 let renewalsSearchTerm = "";
 let activeReviewUid = null;
+let activeDeactivationUid = null;
 let activeReasonAction = null; // null | "reject" | "suspend" | "move-pending"
 
 let activeDocs = [];
@@ -199,6 +200,14 @@ const activitySearchInput = document.getElementById("activity-search-input");
 const activityCategoryTabs = document.getElementById("activity-category-tabs");
 const activityListEl = document.getElementById("activity-list");
 
+const viewDeactivation = document.getElementById("view-deactivation");
+const deactivationSearchInput = document.getElementById(
+  "deactivation-search-input",
+);
+const deactivationTableBody = document.getElementById(
+  "deactivation-table-body",
+);
+
 const activityLoadMore = document.getElementById("activity-load-more");
 
 const activityLoadMoreBtn = document.getElementById("activity-load-more-btn");
@@ -250,6 +259,7 @@ function closeAllModals() {
   reactivateConfirmModal.classList.remove("visible");
   activityDetailPanel.classList.remove("visible");
   reviewPanel.classList.remove("visible");
+  deactivationPanel.classList.remove("visible");
 }
 
 function openLogoutConfirm() {
@@ -287,6 +297,7 @@ navItems.forEach((item) => {
     viewVerification.style.display = view === "verification" ? "block" : "none";
     viewDoctors.style.display = view === "doctors" ? "block" : "none";
     viewRenewals.style.display = view === "renewals" ? "block" : "none";
+    viewDeactivation.style.display = view === "deactivation" ? "block" : "none";
     viewStats.style.display = view === "stats" ? "block" : "none";
     viewActivity.style.display = view === "activity" ? "block" : "none";
     if (view === "stats") resizeStatsCharts();
@@ -331,6 +342,7 @@ function startListening() {
           licenseExpiryDate: val.licenseExpiryDate || 0,
           suspensionCategory: val.suspensionCategory || "",
           renewalSubmittedAt: val.renewalSubmittedAt || 0,
+          deactivationRequest: val.deactivationRequest || null,
         });
       });
 
@@ -338,6 +350,7 @@ function startListening() {
       renderSpecializationTabs();
       renderDoctorsView();
       renderRenewalsView();
+      renderDeactivationView();
       renderStatsView();
 
       // If the panel is open for a doctor whose data just changed
@@ -431,6 +444,8 @@ const ACTIVITY_CATEGORY_MAP = {
   ADMIN_LOGOUT: "Admin Action",
   ADMIN_VIEWED_DOCUMENTS: "Data Access",
   ADMIN_EXPORTED_LOGS: "Data Access",
+  ADMIN_DOCTOR_DEACTIVATED: "Admin Action",
+  ADMIN_DOCTOR_DEACTIVATION_DENIED: "Admin Action",
   PATIENT_RECORD_VIEWED: "Data Access",
   LOGIN_FAILED: "Security",
 };
@@ -932,6 +947,263 @@ function renderRenewalsView() {
 
   filtered.forEach((d) => renewalsTableBody.appendChild(buildRow(d)));
 }
+// ── Deactivation requests ────────────────────────────────────────────
+let deactivationSearchTerm = "";
+
+deactivationSearchInput.addEventListener("input", () => {
+  deactivationSearchTerm = deactivationSearchInput.value.trim().toLowerCase();
+  renderDeactivationView();
+});
+
+function getPendingDeactivations() {
+  return allDoctors.filter(
+    (d) => d.deactivationRequest && d.deactivationRequest.status === "Pending",
+  );
+}
+
+function renderDeactivationView() {
+  const pending = getPendingDeactivations();
+  const badge = document.getElementById("count-deactivation-badge");
+  badge.textContent = pending.length || "";
+  badge.style.display = pending.length ? "inline-block" : "none";
+
+  let filtered = pending;
+  if (deactivationSearchTerm) {
+    filtered = filtered.filter(
+      (d) =>
+        d.name.toLowerCase().includes(deactivationSearchTerm) ||
+        d.licenseNumber.toLowerCase().includes(deactivationSearchTerm) ||
+        d.email.toLowerCase().includes(deactivationSearchTerm),
+    );
+  }
+  filtered.sort(
+    (a, b) =>
+      (a.deactivationRequest?.requestedAt || 0) -
+      (b.deactivationRequest?.requestedAt || 0),
+  );
+
+  deactivationTableBody.innerHTML = "";
+
+  if (filtered.length === 0) {
+    const icon = deactivationSearchTerm ? "🔍" : "✅";
+    const title = deactivationSearchTerm
+      ? "No matches"
+      : "No pending Deactivation requests";
+    const desc = deactivationSearchTerm
+      ? "No doctors match your search."
+      : "Doctors who request to deactivate their account will appear here.";
+    deactivationTableBody.appendChild(buildEmptyRow(icon, title, desc));
+    return;
+  }
+
+  filtered.forEach((d) =>
+    deactivationTableBody.appendChild(buildDeactivationRow(d)),
+  );
+}
+
+function buildDeactivationRow(d) {
+  const tr = document.createElement("tr");
+  tr.className = "doctor-row";
+  tr.addEventListener("click", () => openDeactivationPanel(d));
+
+  const initials = getInitials(d.name);
+  const avatarColor = getAvatarColor(d.uid);
+  const req = d.deactivationRequest || {};
+  const requestedStr = req.requestedAt
+    ? new Date(req.requestedAt).toLocaleDateString(undefined, {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+      })
+    : "—";
+
+  tr.innerHTML = `
+    <td>
+      <div class="doctor-row-user">
+        <div class="avatar" style="background:${avatarColor.bg}; color:${avatarColor.fg}">${escapeHtml(initials)}</div>
+        <div>
+          <div class="doctor-row-name">${escapeHtml(d.name)}</div>
+          <div class="doctor-row-sub">PRC ${escapeHtml(d.licenseNumber)}</div>
+        </div>
+      </div>
+    </td>
+    <td>${escapeHtml(req.reason || "—")}</td>
+    <td id="deactivation-patient-count-${d.uid}">…</td>
+    <td class="doctor-row-date">${requestedStr}</td>
+    <td><span class="badge expiring-soon">Pending</span></td>
+  `;
+
+  // Fill in the patient count asynchronously without blocking the row render.
+  get(ref(db, `${d.uid}/linkedPatients`)).then((snap) => {
+    const count = snap.exists() ? Object.keys(snap.val()).length : 0;
+    const cell = document.getElementById(`deactivation-patient-count-${d.uid}`);
+    if (!cell) return;
+    cell.innerHTML =
+      count > 0
+        ? `<span class="badge expiring-soon">⚠ ${count} linked</span>`
+        : `<span style="color:#6b7280;">None</span>`;
+  });
+
+  return tr;
+}
+
+const deactivationPanel = document.getElementById("deactivation-panel");
+const deactivationNameEl = document.getElementById("deactivation-name");
+const deactivationReasonEl = document.getElementById("deactivation-reason");
+const deactivationPatientsWarning = document.getElementById(
+  "deactivation-patients-warning",
+);
+const deactivationPatientsList = document.getElementById(
+  "deactivation-patients-list",
+);
+const deactivationReturnDateInput = document.getElementById(
+  "deactivation-return-date",
+);
+const deactivationAdminNote = document.getElementById(
+  "deactivation-admin-note",
+);
+const deactivationCloseBtn = document.getElementById("deactivation-close");
+const deactivationApproveBtn = document.getElementById(
+  "deactivation-approve-btn",
+);
+const deactivationDenyBtn = document.getElementById("deactivation-deny-btn");
+
+async function openDeactivationPanel(d) {
+  activeDeactivationUid = d.uid;
+  deactivationNameEl.textContent = d.name;
+  deactivationReasonEl.textContent = d.deactivationRequest?.reason || "—";
+  deactivationReturnDateInput.value = "";
+  deactivationAdminNote.value = "";
+
+  const maxDate = new Date();
+  maxDate.setDate(maxDate.getDate() + 90);
+  deactivationReturnDateInput.max = maxDate.toISOString().slice(0, 10);
+  deactivationReturnDateInput.min = new Date().toISOString().slice(0, 10);
+
+  deactivationPatientsWarning.textContent = "Checking linked patients…";
+  deactivationPatientsList.innerHTML = "";
+
+  overlay.classList.add("visible");
+  deactivationPanel.classList.add("visible");
+
+  const snap = await get(ref(db, `${d.uid}/linkedPatients`));
+  if (!snap.exists()) {
+    deactivationPatientsWarning.innerHTML =
+      '<span style="color:#166534;">No patients currently linked — safe to approve.</span>';
+    return;
+  }
+  const entries = Object.entries(snap.val());
+  deactivationPatientsWarning.innerHTML = `<span style="color:#991b1b;font-weight:700;">⚠ ${entries.length} patient${entries.length === 1 ? "" : "s"} still linked.</span> Approving will leave them connected — there is currently no way to reassign them to another doctor, so make sure that's acceptable before approving.`;
+  deactivationPatientsList.innerHTML = entries
+    .map(
+      ([, p]) =>
+        `<div class="claim-row"><div class="k">${escapeHtml(p.name || "Patient")}</div><div class="v mono">${escapeHtml(p.patientcode || "—")}</div></div>`,
+    )
+    .join("");
+}
+
+function closeDeactivationPanel() {
+  overlay.classList.remove("visible");
+  deactivationPanel.classList.remove("visible");
+  activeDeactivationUid = null;
+}
+
+deactivationCloseBtn.addEventListener("click", closeDeactivationPanel);
+
+deactivationApproveBtn.addEventListener("click", async () => {
+  const uid = activeDeactivationUid;
+  const doctor = allDoctors.find((d) => d.uid === uid);
+  if (!doctor) return;
+
+  const dateStr = deactivationReturnDateInput.value;
+  const returnDate = dateStr ? new Date(dateStr + "T00:00:00").getTime() : null;
+
+  deactivationApproveBtn.disabled = true;
+  try {
+    await update(ref(db, uid), {
+      accountStatus: "Deactivated",
+      "deactivationRequest/status": "Approved",
+      "deactivationRequest/reviewedBy": currentAdminUid,
+      "deactivationRequest/reviewedByEmail": currentAdminEmail,
+      "deactivationRequest/reviewedAt": Date.now(),
+      "deactivationRequest/adminNote":
+        deactivationAdminNote.value.trim() || null,
+      "deactivationRequest/returnDate": returnDate,
+    });
+    await writeAuditLog({
+      activityType: "ADMIN_DOCTOR_DEACTIVATED",
+      category: "Admin Action",
+      description: `Approved deactivation for ${doctor.name}`,
+      status: "Deactivated",
+      severity: "warning",
+      targetUid: uid,
+      targetName: doctor.name,
+      reason: doctor.deactivationRequest?.reason || "",
+      changes: {
+        accountStatus: { from: doctor.accountStatus, to: "Deactivated" },
+      },
+    });
+    showToast(
+      returnDate
+        ? "Deactivation approved — doctor can reactivate themselves once the return date arrives."
+        : "Deactivation approved — reactivation needs an admin.",
+    );
+    closeDeactivationPanel();
+  } catch (err) {
+    console.error(err);
+    showToast(
+      "Couldn't approve this request. Check your connection and try again.",
+      true,
+    );
+  } finally {
+    deactivationApproveBtn.disabled = false;
+  }
+});
+
+deactivationDenyBtn.addEventListener("click", async () => {
+  const uid = activeDeactivationUid;
+  const doctor = allDoctors.find((d) => d.uid === uid);
+  if (!doctor) return;
+
+  const note = deactivationAdminNote.value.trim();
+  if (!note) {
+    showToast(
+      "Add a note explaining why, so the doctor understands the denial.",
+      true,
+    );
+    return;
+  }
+
+  deactivationDenyBtn.disabled = true;
+  try {
+    await update(ref(db, uid), {
+      "deactivationRequest/status": "Denied",
+      "deactivationRequest/reviewedBy": currentAdminUid,
+      "deactivationRequest/reviewedByEmail": currentAdminEmail,
+      "deactivationRequest/reviewedAt": Date.now(),
+      "deactivationRequest/adminNote": note,
+    });
+    await writeAuditLog({
+      activityType: "ADMIN_DOCTOR_DEACTIVATION_DENIED",
+      category: "Admin Action",
+      description: `Denied deactivation request from ${doctor.name}`,
+      status: "Denied",
+      targetUid: uid,
+      targetName: doctor.name,
+      reason: note,
+    });
+    showToast("Request denied.");
+    closeDeactivationPanel();
+  } catch (err) {
+    console.error(err);
+    showToast(
+      "Couldn't deny this request. Check your connection and try again.",
+      true,
+    );
+  } finally {
+    deactivationDenyBtn.disabled = false;
+  }
+});
 
 // Chart.js can't measure a canvas correctly while its container is
 // display:none (which it is until this tab is actually opened), so force

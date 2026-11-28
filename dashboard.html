@@ -474,6 +474,26 @@
             </span>
             Verification
           </button>
+          <button class="nav-item" data-view="deactivation">
+            <span class="nav-icon">
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <circle cx="12" cy="12" r="10" />
+                <line x1="4.9" y1="4.9" x2="19.1" y2="19.1" />
+              </svg>
+            </span>
+            Deactivation Requests
+            <span
+              class="count"
+              id="count-deactivation-badge"
+              style="margin-left: auto; background: #fee2e2; color: #991b1b"
+            ></span>
+          </button>
           <button class="nav-item" data-view="doctors">
             <span class="nav-icon">
               <svg
@@ -603,6 +623,40 @@
                 </tr>
               </thead>
               <tbody id="verification-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- ═══ View: Deactivation requests ═══ -->
+        <div class="page" id="view-deactivation" style="display: none">
+          <div class="page-header">
+            <div>
+              <h2>Deactivation requests</h2>
+              <p>
+                Doctors who asked to deactivate their account. Review linked
+                patients before approving.
+              </p>
+            </div>
+            <input
+              type="text"
+              id="deactivation-search-input"
+              class="search-input"
+              placeholder="Search name, license, email…"
+            />
+          </div>
+
+          <div class="table-wrap">
+            <table class="doctor-table">
+              <thead>
+                <tr>
+                  <th>Doctor</th>
+                  <th>Reason</th>
+                  <th>Patients</th>
+                  <th>Requested</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="deactivation-table-body"></tbody>
             </table>
           </div>
         </div>
@@ -894,6 +948,71 @@
           <div class="block-label">Reason</div>
           <div class="reason-text" id="activity-reason"></div>
         </div>
+      </div>
+    </div>
+
+    <!-- ═══ Deactivation review panel ═══ -->
+    <div class="review-panel" id="deactivation-panel">
+      <div class="review-header">
+        <h3 id="deactivation-name">Doctor name</h3>
+        <button class="btn-close" id="deactivation-close">✕</button>
+      </div>
+      <div class="review-body">
+        <div class="claim-block">
+          <div class="block-label">Reason given</div>
+          <div class="reason-text" id="deactivation-reason">—</div>
+        </div>
+
+        <div class="claim-block" id="deactivation-patients-block">
+          <div class="block-label">Linked patients</div>
+          <div
+            id="deactivation-patients-warning"
+            style="padding: 10px 14px; font-size: 13px"
+          ></div>
+          <div class="claim-rows" id="deactivation-patients-list"></div>
+        </div>
+
+        <div class="claim-block">
+          <div class="block-label">Return date (optional)</div>
+          <div style="padding: 10px 14px">
+            <input
+              type="date"
+              id="deactivation-return-date"
+              style="
+                width: 100%;
+                height: 40px;
+                padding: 0 10px;
+                border: 1px solid #e5e7eb;
+                border-radius: 8px;
+                font-size: 13px;
+                font-family: inherit;
+              "
+            />
+            <p style="font-size: 11.5px; color: #6b7280; margin: 6px 0 0">
+              Leave blank for an indefinite deactivation (reactivation stays
+              admin-only). Set a date to let the doctor reactivate themselves
+              once it arrives — capped at 90 days from today.
+            </p>
+          </div>
+        </div>
+
+        <div class="reject-reason-field visible">
+          <label for="deactivation-admin-note"
+            >Admin note (shown to the doctor)</label
+          >
+          <textarea
+            id="deactivation-admin-note"
+            placeholder="Optional note — required if denying"
+          ></textarea>
+        </div>
+      </div>
+      <div class="review-footer">
+        <button class="btn-reject-confirm" id="deactivation-deny-btn">
+          Deny
+        </button>
+        <button class="btn-approve" id="deactivation-approve-btn">
+          Approve deactivation
+        </button>
       </div>
     </div>
 
