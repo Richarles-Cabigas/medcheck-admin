@@ -1522,6 +1522,7 @@ function closeReviewPanel() {
 reviewCloseBtn.addEventListener("click", closeReviewPanel);
 overlay.addEventListener("click", () => {
   closeReviewPanel();
+  closeDeactivationPanel();
   closeActivityDetail();
   closeLogoutConfirm();
   approveConfirmModal.classList.remove("visible");
