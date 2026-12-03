@@ -4,6 +4,7 @@ const admin = require("firebase-admin");
 const nodemailer = require("nodemailer");
 
 admin.initializeApp();
+Object.assign(exports, require("./medcheck_app_api"));
 
 const GMAIL_APP_PASSWORD = defineSecret("GMAIL_APP_PASSWORD");
 
@@ -16,6 +17,17 @@ function escapeHtml(str) {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+// Some doctor profiles store the name with the title already ("Dr. Juan Cruz"),
+// others without ("Juan Cruz"). Strip any leading "Dr"/"Dr." (repeated, any
+// case) and add exactly one, so the greeting never reads "Dr. Dr. ...".
+function formatDoctorName(name) {
+  const bare = String(name || "")
+    .trim()
+    .replace(/^(?:dr\.\s*|dr\s+)+/i, "")
+    .trim();
+  return bare ? `Dr. ${bare}` : "Doctor";
 }
 
 function buildTransport() {
@@ -65,7 +77,7 @@ exports.onDeactivationApproved = onValueWritten(
     const html = `
       <div style="font-family:Arial,sans-serif;color:#0f172a;max-width:520px;margin:0 auto;">
         <h2 style="margin:0 0 12px;">Deactivation approved</h2>
-        <p>Hi Dr. ${escapeHtml(doctor.name || "")},</p>
+        <p>Hi ${escapeHtml(formatDoctorName(doctor.name))},</p>
         <p>Your request to deactivate your MedCheck account has been approved.</p>
         <p>${returnLine}</p>
         ${noteBlock}
@@ -83,6 +95,43 @@ exports.onDeactivationApproved = onValueWritten(
       });
     } catch (err) {
       console.error("Gmail send error:", err);
+    }
+  },
+);
+
+// When an admin suspends (or deactivates) a doctor, end every existing
+// session server-side: revoking refresh tokens stops the app from minting new
+// ID tokens, so a signed-in device loses access within the ID token's
+// lifetime (≤ 1 hour) even if the app never notices the status change.
+// The mobile app should also watch accountStatus / sessionsRevokedAt to sign
+// the doctor out immediately and show the "account suspended" popup.
+// The auth user is NOT disabled — the app still needs to sign in to read
+// accountStatus and show that popup with the admin contact email.
+const RESTRICTED_STATUSES = new Set(["Suspended", "Deactivated"]);
+
+exports.onDoctorAccountRestricted = onValueWritten(
+  { ref: "/{uid}/accountStatus" },
+  async (event) => {
+    const before = event.data.before.val();
+    const after = event.data.after.val();
+    if (!RESTRICTED_STATUSES.has(after) || before === after) return;
+
+    const uid = event.params.uid;
+    try {
+      await admin.auth().revokeRefreshTokens(uid);
+      const user = await admin.auth().getUser(uid);
+      const revokedAtMs = new Date(user.tokensValidAfterTime).getTime();
+      await admin.database().ref(`/${uid}`).update({
+        sessionsRevokedAt: revokedAtMs || Date.now(),
+      });
+      console.log(`Revoked sessions for ${uid} (${before || "—"} → ${after})`);
+    } catch (err) {
+      if (err.code === "auth/user-not-found") {
+        console.warn(`accountStatus changed for ${uid}, but no auth user exists`);
+        return;
+      }
+      console.error(`Couldn't revoke sessions for ${uid}:`, err);
+      throw err; // let the platform retry if retries are enabled
     }
   },
 );

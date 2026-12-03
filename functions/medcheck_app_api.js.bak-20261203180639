@@ -1,0 +1,158 @@
+// MedCheck app API — HTTPS Cloud Functions used by the Flutter app.
+//
+// NOT deployed from this repo. To deploy (owner):
+//   1. Copy this file into D:\MC_Admin\functions\.
+//   2. In D:\MC_Admin\functions\index.js, AFTER `admin.initializeApp();`, add:
+//        Object.assign(exports, require("./medcheck_app_api"));
+//   3. Add the Agora token library:  cd D:\MC_Admin\functions && npm install agora-token
+//   4. Set the secrets (use a NEW Anthropic key, then revoke the keys that are
+//      hard-coded in the MAUI APK once MAUI no longer needs them; the Agora
+//      values are the project's App ID and App Certificate from the Agora
+//      console — MAUI has the same ones in Services/AgoraService.cs):
+//        firebase functions:secrets:set ANTHROPIC_API_KEY
+//        firebase functions:secrets:set AGORA_APP_ID
+//        firebase functions:secrets:set AGORA_APP_CERTIFICATE
+//   5. firebase deploy --only functions:claudeProxy,functions:agoraToken
+//
+// Every endpoint requires `Authorization: Bearer <Firebase ID token>` of a
+// signed-in, non-anonymous user. The functions only READ the database
+// (agoraToken checks the caller belongs to the call's room); nothing is
+// written.
+
+const { onRequest } = require("firebase-functions/v2/https");
+const { defineSecret } = require("firebase-functions/params");
+const admin = require("firebase-admin");
+
+const ANTHROPIC_API_KEY = defineSecret("ANTHROPIC_API_KEY");
+const AGORA_APP_ID = defineSecret("AGORA_APP_ID");
+const AGORA_APP_CERTIFICATE = defineSecret("AGORA_APP_CERTIFICATE");
+
+// The models the MAUI app uses (AiChatPage, DrugInteractionPage,
+// PillExtractorService, PillIdentificationPopup). Anything else is refused.
+const ALLOWED_MODELS = new Set(["claude-sonnet-4-6", "claude-haiku-4-5-20251001"]);
+const MAX_TOKENS_CAP = 4000;
+const MAX_BODY_BYTES = 8 * 1024 * 1024; // photos are sent as base64
+
+async function verifyCaller(req, res) {
+  const header = req.get("Authorization") || "";
+  const match = header.match(/^Bearer (.+)$/);
+  if (!match) {
+    res.status(401).json({ error: "Missing ID token." });
+    return null;
+  }
+  try {
+    const decoded = await admin.auth().verifyIdToken(match[1]);
+    if (decoded.firebase && decoded.firebase.sign_in_provider === "anonymous") {
+      res.status(403).json({ error: "Anonymous users can't use this endpoint." });
+      return null;
+    }
+    return decoded;
+  } catch (e) {
+    res.status(401).json({ error: "Invalid ID token." });
+    return null;
+  }
+}
+
+// POST { model, max_tokens, system?, messages, temperature? }
+// → the Anthropic Messages API response, with its status code.
+exports.claudeProxy = onRequest(
+  { secrets: [ANTHROPIC_API_KEY], timeoutSeconds: 90, memory: "512MiB", cors: false },
+  async (req, res) => {
+    if (req.method !== "POST") {
+      res.status(405).json({ error: "POST only." });
+      return;
+    }
+    const caller = await verifyCaller(req, res);
+    if (!caller) return;
+
+    const raw = req.rawBody ? req.rawBody.length : 0;
+    if (raw > MAX_BODY_BYTES) {
+      res.status(413).json({ error: "Request too large." });
+      return;
+    }
+
+    const body = req.body || {};
+    if (!ALLOWED_MODELS.has(body.model)) {
+      res.status(400).json({ error: "Model not allowed." });
+      return;
+    }
+    if (!Array.isArray(body.messages) || body.messages.length === 0) {
+      res.status(400).json({ error: "messages is required." });
+      return;
+    }
+    const maxTokens = Math.min(Number(body.max_tokens) || 1024, MAX_TOKENS_CAP);
+
+    const payload = { model: body.model, max_tokens: maxTokens, messages: body.messages };
+    if (typeof body.system === "string") payload.system = body.system;
+    if (typeof body.temperature === "number") payload.temperature = body.temperature;
+
+    try {
+      const upstream = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-api-key": ANTHROPIC_API_KEY.value(),
+          "anthropic-version": "2023-06-01",
+        },
+        body: JSON.stringify(payload),
+      });
+      const text = await upstream.text();
+      res.status(upstream.status).type("application/json").send(text);
+    } catch (e) {
+      res.status(502).json({ error: "Could not reach the AI service." });
+    }
+  },
+);
+
+// POST { channel, uid } → { appId, token }
+//
+// An Agora RTC token for a call, like MAUI's AgoraService.GenerateToken
+// (RtcTokenBuilder2.BuildTokenWithUid, 24-hour expiry, publisher), but built
+// here so the App Certificate never ships in the app. The caller must belong
+// to the channel: a chat room (`chatRooms/{channel}/participants/{uid}` is
+// true, the room id MAUI uses for calls) or a consultation chat
+// (`consultationChats/{channel}` with the caller as patientId or doctorId).
+exports.agoraToken = onRequest(
+  { secrets: [AGORA_APP_ID, AGORA_APP_CERTIFICATE], timeoutSeconds: 30, cors: false },
+  async (req, res) => {
+    if (req.method !== "POST") {
+      res.status(405).json({ error: "POST only." });
+      return;
+    }
+    const caller = await verifyCaller(req, res);
+    if (!caller) return;
+
+    const body = req.body || {};
+    const channel = typeof body.channel === "string" ? body.channel : "";
+    const uid = Number(body.uid);
+    if (!/^[A-Za-z0-9_\-]{1,64}$/.test(channel) || !Number.isInteger(uid) || uid < 0 || uid > 0xffffffff) {
+      res.status(400).json({ error: "channel and uid are required." });
+      return;
+    }
+
+    const db = admin.database();
+    const [participant, consult] = await Promise.all([
+      db.ref(`chatRooms/${channel}/participants/${caller.uid}`).get(),
+      db.ref(`consultationChats/${channel}`).get(),
+    ]);
+    const c = consult.val();
+    const allowed = participant.val() === true || (c && (c.patientId === caller.uid || c.doctorId === caller.uid));
+    if (!allowed) {
+      res.status(403).json({ error: "Not a participant of this call." });
+      return;
+    }
+
+    const { RtcTokenBuilder, RtcRole } = require("agora-token");
+    const expire = 24 * 60 * 60;
+    const token = RtcTokenBuilder.buildTokenWithUid(
+      AGORA_APP_ID.value(),
+      AGORA_APP_CERTIFICATE.value(),
+      channel,
+      uid,
+      RtcRole.PUBLISHER,
+      expire,
+      expire,
+    );
+    res.json({ appId: AGORA_APP_ID.value(), token });
+  },
+);

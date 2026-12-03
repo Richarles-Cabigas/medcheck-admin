@@ -183,6 +183,8 @@ const btnRequestRenewal = document.getElementById("btn-request-renewal");
 const btnSuspend = document.getElementById("btn-suspend");
 const btnReactivate = document.getElementById("btn-reactivate");
 
+const btnDeactivate = document.getElementById("btn-deactivate");
+
 const approveConfirmModal = document.getElementById("approve-confirm-modal");
 const approveCancelBtn = document.getElementById("approve-cancel-btn");
 const approveConfirmBtn = document.getElementById("approve-confirm-btn");
@@ -260,6 +262,9 @@ function closeAllModals() {
   activityDetailPanel.classList.remove("visible");
   reviewPanel.classList.remove("visible");
   deactivationPanel.classList.remove("visible");
+  activeReviewUid = null;
+  activeDeactivationUid = null;
+  activeReasonAction = null;
 }
 
 function openLogoutConfirm() {
@@ -293,6 +298,7 @@ logoutConfirmBtn.addEventListener("click", async () => {
 navItems.forEach((item) => {
   item.addEventListener("click", () => {
     navItems.forEach((i) => i.classList.toggle("active", i === item));
+    closeAllModals();
     const view = item.dataset.view;
     viewVerification.style.display = view === "verification" ? "block" : "none";
     viewDoctors.style.display = view === "doctors" ? "block" : "none";
@@ -1425,13 +1431,16 @@ function applyReviewButtonsForState(d) {
   const isPending = d.verificationStatus === "Pending";
   const isVerified = d.verificationStatus === "Verified";
   const isSuspended = isVerified && d.accountStatus === "Suspended";
+  const isDeactivated = isVerified && d.accountStatus === "Deactivated";
+  const isLockedOut = isSuspended || isDeactivated;
 
   btnApprove.style.display = isPending ? "block" : "none";
   btnReject.style.display = isPending ? "block" : "none";
-  btnSuspend.style.display = isVerified && !isSuspended ? "block" : "none";
+  btnSuspend.style.display = isVerified && !isLockedOut ? "block" : "none";
+  btnDeactivate.style.display = isVerified && !isLockedOut ? "block" : "none";
   btnRequestRenewal.style.display =
-    isVerified && !isSuspended ? "block" : "none";
-  btnReactivate.style.display = isSuspended ? "block" : "none";
+    isVerified && !isLockedOut ? "block" : "none";
+  btnReactivate.style.display = isLockedOut ? "block" : "none";
 }
 
 // ── Review panel ─────────────────────────────────────────────────────
@@ -1660,6 +1669,11 @@ const REASON_STEP_CONFIG = {
       "e.g. PRC license expired on [date] — please upload your renewed license.",
     confirmText: "Request renewal",
   },
+  deactivate: {
+    label: "Reason for deactivation (shown to the doctor)",
+    placeholder: "e.g. Going on leave, taking a break from the platform…",
+    confirmText: "Confirm deactivation",
+  },
 };
 
 function openReasonStep(action) {
@@ -1669,6 +1683,12 @@ function openReasonStep(action) {
   actionReasonLabel.textContent = config.label;
   actionReasonInput.placeholder = config.placeholder;
   actionReasonInput.value = "";
+  if (action === "suspend" || action === "request-renewal") {
+    actionReasonInput.maxLength = SUSPEND_REASON_MAX_CHARS;
+  } else {
+    actionReasonInput.removeAttribute("maxlength");
+  }
+  showReasonError(null);
   btnConfirmAction.textContent = config.confirmText;
 
   actionReasonField.classList.add("visible");
@@ -1690,23 +1710,93 @@ function closeReasonStep() {
 
 btnReject.addEventListener("click", () => openReasonStep("reject"));
 btnSuspend.addEventListener("click", () => openReasonStep("suspend"));
+btnDeactivate.addEventListener("click", () => openReasonStep("deactivate"));
 btnRequestRenewal.addEventListener("click", () =>
   openReasonStep("request-renewal"),
 );
 btnCancelAction.addEventListener("click", closeReasonStep);
 
+// Suspension reasons are shown to the doctor and kept in the audit log, so
+// they must actually explain the suspension — not "test", "..." or "asdf".
+const SUSPEND_REASON_MIN_CHARS = 20;
+const SUSPEND_REASON_MAX_CHARS = 500;
+const SUSPEND_REASON_MIN_WORDS = 4;
+const PLACEHOLDER_REASONS = new Set([
+  "test", "testing", "na", "n/a", "none", "nothing", "no reason", "reason",
+  "suspend", "suspended", "suspension", "asdf", "qwerty", "idk", "ok", "x",
+]);
+
+function validateSuspensionReason(reason) {
+  if (!reason) return "Enter a reason for the suspension.";
+  if (reason.length < SUSPEND_REASON_MIN_CHARS) {
+    return `The reason is too short — explain why in at least ${SUSPEND_REASON_MIN_CHARS} characters.`;
+  }
+  if (reason.length > SUSPEND_REASON_MAX_CHARS) {
+    return `Keep the reason under ${SUSPEND_REASON_MAX_CHARS} characters (currently ${reason.length}).`;
+  }
+  const words = reason.match(/[A-Za-zÀ-ÿ]{2,}/g) || [];
+  if (words.length < SUSPEND_REASON_MIN_WORDS) {
+    return `Describe the reason in at least ${SUSPEND_REASON_MIN_WORDS} words.`;
+  }
+  const letters = reason.replace(/[^A-Za-zÀ-ÿ]/g, "").toLowerCase();
+  if (new Set(letters).size < 5) {
+    return "The reason doesn't look like a real explanation. Describe what the doctor did.";
+  }
+  if (new Set(words.map((w) => w.toLowerCase())).size < 3) {
+    return "The reason repeats the same words. Describe what the doctor did.";
+  }
+  const normalized = reason.toLowerCase().replace(/[^a-z/ ]/g, "").trim();
+  if (PLACEHOLDER_REASONS.has(normalized)) {
+    return "Enter the actual reason for the suspension, not a placeholder.";
+  }
+  return null;
+}
+
+const actionReasonError = document.createElement("div");
+actionReasonError.id = "action-reason-error";
+actionReasonError.setAttribute("role", "alert");
+actionReasonError.style.cssText =
+  "display:none;color:#b91c1c;font-size:12.5px;margin-top:6px;";
+actionReasonInput.insertAdjacentElement("afterend", actionReasonError);
+
+function showReasonError(message) {
+  actionReasonError.textContent = message || "";
+  actionReasonError.style.display = message ? "block" : "none";
+  actionReasonInput.setAttribute("aria-invalid", message ? "true" : "false");
+}
+
+actionReasonInput.addEventListener("input", () => showReasonError(null));
+
 btnConfirmAction.addEventListener("click", async () => {
-  const reason = actionReasonInput.value.trim();
+  // Collapse runs of whitespace so the stored/displayed reason is clean.
+  const reason = actionReasonInput.value.replace(/\s+/g, " ").trim();
   if (!reason) {
+    showReasonError("Add a reason to continue.");
     showToast("Add a reason to continue.", true);
     return;
   }
+  // Both actions put the account into "Suspended", so both need a real reason.
+  if (
+    activeReasonAction === "suspend" ||
+    activeReasonAction === "request-renewal"
+  ) {
+    const error = validateSuspensionReason(reason);
+    if (error) {
+      showReasonError(error);
+      showToast(error, true);
+      actionReasonInput.focus();
+      return;
+    }
+  }
+  showReasonError(null);
   if (activeReasonAction === "reject") {
     await submitDecision("Rejected", reason);
   } else if (activeReasonAction === "suspend") {
     await submitSuspend(reason);
   } else if (activeReasonAction === "request-renewal") {
     await submitRequestRenewal(reason);
+  } else if (activeReasonAction === "deactivate") {
+    await submitDeactivate(reason);
   }
 });
 
@@ -1852,6 +1942,52 @@ async function submitSuspend(reason) {
     btnConfirmAction.disabled = false;
   }
 }
+async function submitDeactivate(reason) {
+  const uid = activeReviewUid;
+  const doctor = allDoctors.find((d) => d.uid === uid);
+  if (!doctor) return;
+
+  btnConfirmAction.disabled = true;
+  try {
+    await update(ref(db, uid), {
+      accountStatus: "Deactivated",
+      "deactivationRequest/status": "Approved",
+      "deactivationRequest/reason": reason,
+      "deactivationRequest/requestedAt": Date.now(),
+      "deactivationRequest/reviewedBy": currentAdminUid,
+      "deactivationRequest/reviewedByEmail": currentAdminEmail,
+      "deactivationRequest/reviewedAt": Date.now(),
+      "deactivationRequest/adminNote": null,
+      "deactivationRequest/returnDate": null,
+    });
+    await writeAuditLog({
+      activityType: "ADMIN_DOCTOR_DEACTIVATED",
+      category: "Admin Action",
+      description: `Manually deactivated ${doctor.name}`,
+      status: "Deactivated",
+      severity: "warning",
+      targetUid: uid,
+      targetName: doctor.name,
+      reason,
+      changes: {
+        accountStatus: {
+          from: doctor.accountStatus || "Active",
+          to: "Deactivated",
+        },
+      },
+    });
+    showToast("Doctor account deactivated.");
+    closeReviewPanel();
+  } catch (err) {
+    console.error(err);
+    showToast(
+      "Couldn't deactivate this account. Check your connection and try again.",
+      true,
+    );
+  } finally {
+    btnConfirmAction.disabled = false;
+  }
+}
 
 btnReactivate.addEventListener("click", () => {
   if (!activeReviewUid) return;
@@ -1877,21 +2013,35 @@ async function submitReactivate() {
 
   reactivateConfirmBtn.disabled = true;
 
+  // Record the real previous state (Suspended, or Deactivated) instead of
+  // assuming it, so the log shows the actual "from → Active" transition.
+  const previousStatus = doctor.accountStatus || "Suspended";
+  const previousReason =
+    previousStatus === "Suspended"
+      ? doctor.suspensionReason || ""
+      : doctor.deactivationRequest?.reason || "";
+
   try {
     await update(ref(db, uid), {
       accountStatus: "Active",
       suspensionReason: null,
       suspensionCategory: null,
       renewalSubmittedAt: null,
+      "deactivationRequest/status": null,
+      "deactivationRequest/returnDate": null,
     });
     await writeAuditLog({
       activityType: "ADMIN_DOCTOR_REACTIVATED",
       category: "Admin Action",
-      description: `Reactivated ${doctor.name}`,
+      description: `Reactivated ${doctor.name} (${previousStatus} → Active)`,
       status: "Reactivated",
+      severity: "info",
       targetUid: uid,
       targetName: doctor.name,
-      changes: { accountStatus: { from: "Suspended", to: "Active" } },
+      reason: previousReason
+        ? `Lifted ${previousStatus.toLowerCase()} status. Original reason: ${previousReason}`
+        : "",
+      changes: { accountStatus: { from: previousStatus, to: "Active" } },
     });
     showToast("Doctor account reactivated.");
     closeReviewPanel();
