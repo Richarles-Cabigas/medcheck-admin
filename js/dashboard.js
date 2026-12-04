@@ -1698,6 +1698,9 @@ function openReasonStep(action) {
   btnApprove.style.display = "none";
   btnReject.style.display = "none";
   btnSuspend.style.display = "none";
+  // Each reason step is its own workflow (suspend ≠ deactivate), so only
+  // Cancel + that step's Confirm button may be visible while it's open.
+  btnDeactivate.style.display = "none";
   btnReactivate.style.display = "none";
   btnRequestRenewal.style.display = "none";
   actionReasonInput.focus();
