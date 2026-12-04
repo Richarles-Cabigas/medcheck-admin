@@ -698,6 +698,20 @@ textarea:focus-visible {
 .btn-approve:disabled,
 .btn-reject-confirm:disabled {
   opacity: 0.6;
+  cursor: not-allowed;
+}
+/* Approve that is blocked by a rule (e.g. linked patients) — styled as an
+   informational notice, not a faded green action, so it can't be mistaken
+   for something clickable. */
+.btn-approve.is-blocked,
+.btn-approve.is-blocked:hover {
+  background: var(--slate-100);
+  color: var(--slate-600);
+  border: 1px dashed #cbd5e1;
+  box-shadow: none;
+  opacity: 1;
+  cursor: not-allowed;
+  font-weight: 600;
 }
 
 /* ── Toast ────────────────────────────────────────────────────────── */

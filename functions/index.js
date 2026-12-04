@@ -49,8 +49,8 @@ exports.onDeactivationApproved = onValueWritten(
     const before = event.data.before.val();
     const after = event.data.after.val();
 
-    // Only fire when status transitions INTO "Approved"
-    if (after !== "Approved" || before === "Approved") {
+    // Fire only on a transition INTO "Approved" or "Denied"
+    if ((after !== "Approved" && after !== "Denied") || before === after) {
       return;
     }
 
@@ -63,8 +63,38 @@ exports.onDeactivationApproved = onValueWritten(
       return;
     }
 
+    if (after === "Denied") {
+      const denialReason =
+        doctor.deactivationRequest?.adminNote || "No reason was provided.";
+      const deniedHtml = `
+      <div style="font-family:Arial,sans-serif;color:#0f172a;max-width:520px;margin:0 auto;">
+        <h2 style="margin:0 0 12px;">Deactivation request not approved</h2>
+        <p>Hi ${escapeHtml(formatDoctorName(doctor.name))},</p>
+        <p>Your request to deactivate your MedCheck account was reviewed and <strong>could not be approved</strong>. Your account remains active.</p>
+        <p><strong>Reason from the admin team:</strong><br>${escapeHtml(denialReason)}</p>
+        <p>Once the issue above is resolved, you can submit a new deactivation request from the app. Contact medchecksupport@gmail.com if you have questions.</p>
+        <p style="margin-top:24px;color:#64748b;font-size:13px;">— The MedCheck Team</p>
+      </div>
+    `;
+      try {
+        await buildTransport().sendMail({
+          from: `"${FROM_NAME}" <${FROM_EMAIL}>`,
+          to: doctor.email,
+          subject: "Your MedCheck deactivation request was not approved",
+          html: deniedHtml,
+        });
+      } catch (err) {
+        console.error("Gmail send error:", err);
+      }
+      return;
+    }
+
     const returnDateMs = doctor.deactivationRequest?.returnDate || null;
     const adminNote = doctor.deactivationRequest?.adminNote || null;
+    // "admin" = an admin deactivated the account directly (the doctor never
+    // asked); anything else = the doctor's own request was approved.
+    const adminInitiated = doctor.deactivationRequest?.initiatedBy === "admin";
+    const adminReason = doctor.deactivationRequest?.reason || null;
 
     const returnLine = returnDateMs
       ? `Your account will reactivate automatically on ${new Date(returnDateMs).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}. You don't need to do anything — just sign back in on or after that date.`
@@ -74,11 +104,23 @@ exports.onDeactivationApproved = onValueWritten(
       ? `<p style="margin:16px 0 0;"><strong>Note from the admin team:</strong><br>${escapeHtml(adminNote)}</p>`
       : "";
 
+    const heading = adminInitiated ? "Account deactivated" : "Deactivation approved";
+    const intro = adminInitiated
+      ? "Your MedCheck account has been deactivated by the MedCheck admin team."
+      : "Your request to deactivate your MedCheck account has been approved.";
+    const reasonBlock = adminInitiated && adminReason
+      ? `<p><strong>Reason:</strong><br>${escapeHtml(adminReason)}</p>`
+      : "";
+    const subject = adminInitiated
+      ? "Your MedCheck account has been deactivated"
+      : "Your MedCheck account deactivation was approved";
+
     const html = `
       <div style="font-family:Arial,sans-serif;color:#0f172a;max-width:520px;margin:0 auto;">
-        <h2 style="margin:0 0 12px;">Deactivation approved</h2>
+        <h2 style="margin:0 0 12px;">${heading}</h2>
         <p>Hi ${escapeHtml(formatDoctorName(doctor.name))},</p>
-        <p>Your request to deactivate your MedCheck account has been approved.</p>
+        <p>${intro}</p>
+        ${reasonBlock}
         <p>${returnLine}</p>
         ${noteBlock}
         <p style="margin-top:24px;color:#64748b;font-size:13px;">— The MedCheck Team</p>
@@ -90,7 +132,7 @@ exports.onDeactivationApproved = onValueWritten(
       await transport.sendMail({
         from: `"${FROM_NAME}" <${FROM_EMAIL}>`,
         to: doctor.email,
-        subject: "Your MedCheck account deactivation was approved",
+        subject,
         html,
       });
     } catch (err) {

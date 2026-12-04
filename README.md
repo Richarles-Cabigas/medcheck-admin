@@ -91,11 +91,15 @@ Emails are sent through Gmail using the `GMAIL_APP_PASSWORD` Firebase secret.
 | **Approve / reject verification** | Verification | Approval requires the PRC license expiry date. Rejection requires a reason (shown to the doctor). |
 | **Suspend** | Doctor review panel | Requires a meaningful reason: 20–500 characters, at least 4 real words, no placeholders like "test" or "asdf". The form only shows **Cancel** and **Confirm suspension**. The doctor is signed out on every device (`onDoctorAccountRestricted` revokes their sessions) and sees a popup with the reason and admin contact email. |
 | **Request license renewal** | Doctor review panel | Same reason rules as suspension; the doctor is routed to re-upload their license. |
-| **Deactivate (admin-initiated)** | Doctor review panel | Separate workflow from suspension, with its own reason and confirm button. |
-| **Deactivation request (doctor-initiated)** | Deactivation Requests | **Cannot be approved while the doctor has linked patients**: Approve is disabled, the panel explains why and lists the patients, and a denial note is pre-filled. Linked patients are checked again at the moment of approval. Optional return date (max 90 days) lets the doctor reactivate themselves. |
+| **Deactivation — doctor-initiated** | Deactivation Requests | The doctor submits a request with a reason and an optional return date; an admin must approve or deny it. Optional return date (max 90 days) lets the doctor reactivate themselves. |
+| **Deactivation — admin-initiated** | Doctor review panel → *Deactivate account (admin-initiated)* | The admin deactivates the account directly and must give a reason. For cases where the doctor can't access the app or request it themselves. Separate from suspension. |
+| **Linked-patient rule (both deactivation types)** | — | **A doctor with linked patients can't be deactivated.** Approve / Confirm is blocked, the reason is shown, and linked patients are checked again at the moment of saving. For doctor requests, a denial note is pre-filled. |
+| **Deny a deactivation request** | Deactivation Requests | Requires a denial reason (at least 15 characters, 3 words). Deny is two-step: the admin reviews the reason, then clicks **Confirm denial**. The doctor is emailed the reason, and the log records the admin, denial reason, the doctor's original reason, date/time and the account. |
 | **Reactivate** | Doctor review panel | Restores the account to Active. |
 
-Every action above is recorded in **Activity Logs** with the admin, affected doctor, reason, timestamp and the status change (e.g. `Suspended → Active`).
+Every action above is recorded in **Activity Logs** with the admin, affected doctor, reason, timestamp and the status change (e.g. `Suspended → Active`). Deactivation entries also record who initiated it (doctor or admin), the reviewing admin, when it was requested, the return date and any admin note.
+
+The doctor is emailed whenever the account is deactivated: doctor-initiated approvals say "your request was approved"; admin-initiated deactivations say the admin team deactivated the account and include the reason.
 
 Doctor emails greet the doctor as "Dr. <name>" exactly once. Stored names already include "Dr.", so templates must use the name formatter instead of adding another "Dr.".
 

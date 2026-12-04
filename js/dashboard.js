@@ -528,6 +528,13 @@ function normalizeActivity(id, val) {
     status: val.status || "",
     timestamp: Number(val.timestamp) || 0,
     relatedRecordId: val.relatedRecordId || "",
+    initiatedBy: val.initiatedBy || "",
+    initiatedByName: val.initiatedByName || "",
+    approvedByName: val.approvedByName || "",
+    requestedAt: Number(val.requestedAt) || 0,
+    returnDate: Number(val.returnDate) || 0,
+    adminNote: val.adminNote || "",
+    requestReason: val.requestReason || "",
     reason: val.reason || "",
     changes:
       val.changes && typeof val.changes === "object" ? val.changes : null,
@@ -712,6 +719,28 @@ function openActivityDetail(a) {
     (a.status ? detailRow("Status", a.status) : "") +
     (a.patientCode ? detailRow("Patient code", a.patientCode, true) : "") +
     (a.targetName ? detailRow("Target", a.targetName) : "") +
+    (a.initiatedBy
+      ? detailRow(
+          "Initiated by",
+          `${a.initiatedBy === "admin" ? "Admin" : "Doctor"}${a.initiatedByName ? " — " + a.initiatedByName : ""}`,
+        )
+      : "") +
+    (a.approvedByName
+      ? detailRow(
+          a.initiatedBy === "admin" ? "Performed by admin" : "Reviewed by admin",
+          a.approvedByName,
+        )
+      : "") +
+    (a.requestedAt
+      ? detailRow("Requested at", new Date(a.requestedAt).toLocaleString())
+      : "") +
+    (a.returnDate
+      ? detailRow("Return date", new Date(a.returnDate).toLocaleDateString())
+      : "") +
+    (a.adminNote ? detailRow("Admin note", a.adminNote) : "") +
+    (a.requestReason
+      ? detailRow("Doctor's request reason", a.requestReason)
+      : "") +
     (a.relatedRecordId
       ? detailRow("Related record", a.relatedRecordId, true)
       : "") +
@@ -1095,6 +1124,7 @@ async function openDeactivationPanel(d) {
     ? new Date(req.returnDate).toISOString().slice(0, 10)
     : "";
   deactivationAdminNote.value = "";
+  resetDenyStep();
 
   const maxDate = new Date();
   maxDate.setDate(maxDate.getDate() + 90);
@@ -1162,13 +1192,41 @@ async function fetchLinkedPatients(uid) {
 const DEACTIVATION_APPROVE_LABEL = "Approve deactivation";
 function setDeactivationApprovalBlocked(blocked, label) {
   deactivationApproveBtn.disabled = blocked;
+  deactivationApproveBtn.classList.toggle("is-blocked", blocked);
+  deactivationApproveBtn.setAttribute("aria-disabled", blocked ? "true" : "false");
   deactivationApproveBtn.textContent = blocked
-    ? label || DEACTIVATION_APPROVE_LABEL
+    ? `🔒 ${label || DEACTIVATION_APPROVE_LABEL}`
     : DEACTIVATION_APPROVE_LABEL;
   deactivationApproveBtn.title = blocked ? label || "" : "";
 }
 
+// ── Deny: two-step (write/confirm the reason, then confirm the denial) ──
+const DENY_LABEL = "Deny";
+const DENY_CONFIRM_LABEL = "Confirm denial";
+const DENIAL_REASON_MIN_CHARS = 15;
+let denyAwaitingConfirm = false;
+
+function resetDenyStep() {
+  denyAwaitingConfirm = false;
+  deactivationDenyBtn.textContent = DENY_LABEL;
+  deactivationAdminNote.style.outline = "";
+}
+
+deactivationAdminNote.addEventListener("input", resetDenyStep);
+
+function validateDenialReason(note) {
+  if (!note) return "Enter a reason for the denial — it will be emailed to the doctor.";
+  if (note.length < DENIAL_REASON_MIN_CHARS) {
+    return `The denial reason is too short — explain why in at least ${DENIAL_REASON_MIN_CHARS} characters.`;
+  }
+  if ((note.match(/[A-Za-zÀ-ÿ]{2,}/g) || []).length < 3) {
+    return "Describe the denial reason in at least 3 words.";
+  }
+  return null;
+}
+
 function closeDeactivationPanel() {
+  resetDenyStep();
   overlay.classList.remove("visible");
   deactivationPanel.classList.remove("visible");
   activeDeactivationUid = null;
@@ -1202,6 +1260,7 @@ deactivationApproveBtn.addEventListener("click", async () => {
     await update(ref(db, uid), {
       accountStatus: "Deactivated",
       "deactivationRequest/status": "Approved",
+      "deactivationRequest/initiatedBy": "doctor",
       "deactivationRequest/reviewedBy": currentAdminUid,
       "deactivationRequest/reviewedByEmail": currentAdminEmail,
       "deactivationRequest/reviewedAt": Date.now(),
@@ -1212,14 +1271,24 @@ deactivationApproveBtn.addEventListener("click", async () => {
     await writeAuditLog({
       activityType: "ADMIN_DOCTOR_DEACTIVATED",
       category: "Admin Action",
-      description: `Approved deactivation for ${doctor.name}`,
+      description: `Approved doctor-initiated deactivation request from ${doctor.name}`,
       status: "Deactivated",
       severity: "warning",
       targetUid: uid,
       targetName: doctor.name,
       reason: doctor.deactivationRequest?.reason || "",
+      adminNote: deactivationAdminNote.value.trim(),
+      initiatedBy: "doctor",
+      initiatedByName: doctor.name,
+      approvedByName: currentAdminEmail || "Admin",
+      requestedAt: doctor.deactivationRequest?.requestedAt || null,
+      returnDate,
       changes: {
-        accountStatus: { from: doctor.accountStatus, to: "Deactivated" },
+        accountStatus: {
+          from: doctor.accountStatus || "Active",
+          to: "Deactivated",
+        },
+        deactivationRequest: { from: "Pending", to: "Approved" },
       },
     });
     showToast(
@@ -1249,11 +1318,24 @@ deactivationDenyBtn.addEventListener("click", async () => {
   const doctor = allDoctors.find((d) => d.uid === uid);
   if (!doctor) return;
 
-  const note = deactivationAdminNote.value.trim();
-  if (!note) {
+  const note = deactivationAdminNote.value.replace(/s+/g, " ").trim();
+  const error = validateDenialReason(note);
+  if (error) {
+    resetDenyStep();
+    showToast(error, true);
+    deactivationAdminNote.focus();
+    return;
+  }
+
+  // First click: make the admin review (or edit) the reason — it may have
+  // been pre-filled. Second click actually denies.
+  if (!denyAwaitingConfirm) {
+    denyAwaitingConfirm = true;
+    deactivationDenyBtn.textContent = DENY_CONFIRM_LABEL;
+    deactivationAdminNote.style.outline = "2px solid #dc2626";
+    deactivationAdminNote.focus();
     showToast(
-      "Add a note explaining why, so the doctor understands the denial.",
-      true,
+      "Review the denial reason — it will be emailed to the doctor. Click “Confirm denial” to send.",
     );
     return;
   }
@@ -1270,13 +1352,26 @@ deactivationDenyBtn.addEventListener("click", async () => {
     await writeAuditLog({
       activityType: "ADMIN_DOCTOR_DEACTIVATION_DENIED",
       category: "Admin Action",
-      description: `Denied deactivation request from ${doctor.name}`,
+      description: `Denied doctor-initiated deactivation request from ${doctor.name}`,
       status: "Denied",
       targetUid: uid,
       targetName: doctor.name,
       reason: note,
+      requestReason: doctor.deactivationRequest?.reason || "",
+      initiatedBy: "doctor",
+      initiatedByName: doctor.name,
+      approvedByName: currentAdminEmail || "Admin",
+      requestedAt: doctor.deactivationRequest?.requestedAt || null,
+      changes: {
+        accountStatus: {
+          from: doctor.accountStatus || "Active",
+          to: doctor.accountStatus || "Active",
+        },
+        deactivationRequest: { from: "Pending", to: "Denied" },
+      },
     });
-    showToast("Request denied.");
+    showToast("Request denied — the doctor has been emailed the reason.");
+    resetDenyStep();
     closeDeactivationPanel();
   } catch (err) {
     console.error(err);
@@ -1734,8 +1829,10 @@ const REASON_STEP_CONFIG = {
     confirmText: "Request renewal",
   },
   deactivate: {
-    label: "Reason for deactivation (shown to the doctor)",
-    placeholder: "e.g. Going on leave, taking a break from the platform…",
+    label:
+      "Admin-initiated deactivation — reason (shown to the doctor and kept in the audit log). Use this when the doctor can't access the app or request it themselves.",
+    placeholder:
+      "e.g. Doctor is hospitalized and asked the clinic to deactivate the account on their behalf…",
     confirmText: "Confirm deactivation",
   },
 };
@@ -1777,7 +1874,32 @@ function closeReasonStep() {
 
 btnReject.addEventListener("click", () => openReasonStep("reject"));
 btnSuspend.addEventListener("click", () => openReasonStep("suspend"));
-btnDeactivate.addEventListener("click", () => openReasonStep("deactivate"));
+btnDeactivate.addEventListener("click", async () => {
+  const uid = activeReviewUid;
+  if (!uid) return;
+  btnDeactivate.disabled = true;
+  try {
+    const linked = await fetchLinkedPatients(uid);
+    if (linked.length > 0) {
+      showToast(linkedPatientsBlockMessage(linked.length), true);
+      return;
+    }
+  } catch (err) {
+    console.error(err);
+    showToast(
+      "Couldn't check linked patients, so deactivation is blocked. Try again.",
+      true,
+    );
+    return;
+  } finally {
+    btnDeactivate.disabled = false;
+  }
+  if (activeReviewUid === uid) openReasonStep("deactivate");
+});
+
+function linkedPatientsBlockMessage(count) {
+  return `Can't deactivate — this doctor still has ${count} active patient${count === 1 ? "" : "s"} linked. Patients must be unlinked or handed over first.`;
+}
 btnRequestRenewal.addEventListener("click", () =>
   openReasonStep("request-renewal"),
 );
@@ -2016,11 +2138,23 @@ async function submitDeactivate(reason) {
 
   btnConfirmAction.disabled = true;
   try {
+    // Same linked-patient rule as doctor-initiated requests, re-checked at
+    // the moment of the write.
+    const linked = await fetchLinkedPatients(uid);
+    if (linked.length > 0) {
+      const msg = linkedPatientsBlockMessage(linked.length);
+      showReasonError(msg);
+      showToast(msg, true);
+      return;
+    }
+
+    const now = Date.now();
     await update(ref(db, uid), {
       accountStatus: "Deactivated",
       "deactivationRequest/status": "Approved",
+      "deactivationRequest/initiatedBy": "admin",
       "deactivationRequest/reason": reason,
-      "deactivationRequest/requestedAt": Date.now(),
+      "deactivationRequest/requestedAt": now,
       "deactivationRequest/reviewedBy": currentAdminUid,
       "deactivationRequest/reviewedByEmail": currentAdminEmail,
       "deactivationRequest/reviewedAt": Date.now(),
@@ -2030,12 +2164,16 @@ async function submitDeactivate(reason) {
     await writeAuditLog({
       activityType: "ADMIN_DOCTOR_DEACTIVATED",
       category: "Admin Action",
-      description: `Manually deactivated ${doctor.name}`,
+      description: `Admin-initiated deactivation of ${doctor.name}`,
       status: "Deactivated",
       severity: "warning",
       targetUid: uid,
       targetName: doctor.name,
       reason,
+      initiatedBy: "admin",
+      initiatedByName: currentAdminEmail || "Admin",
+      approvedByName: currentAdminEmail || "Admin",
+      requestedAt: now,
       changes: {
         accountStatus: {
           from: doctor.accountStatus || "Active",
