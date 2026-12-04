@@ -61,18 +61,45 @@ python -m http.server 8080
 
 Then open `http://localhost:8080` in your browser.
 
-## 6. Deploy to Firebase Hosting
+## 6. Deploy
+
+### Admin website — GitHub Pages
+The live dashboard is served by GitHub Pages from the `main` branch of this repo (`https://richarles-cabigas.github.io/medcheck-admin/`). To publish changes, commit and push to `main`; Pages updates within a minute or two (hard-refresh with Ctrl+F5).
+
+Everything in the repo is public on that site, so never commit secrets or backup copies (`*.bak*` is in `.gitignore`).
+
+### Cloud Functions — Firebase
+Functions live in two folders that deploy to the same Firebase project (`medcheckdata`):
+
+| Folder | Functions |
+|---|---|
+| `functions/` (this repo) | `onDeactivationApproved`, `onDoctorAccountRestricted`, `claudeProxy`, `agoraToken`, `sendPush` |
+| separate `medcheck-functions` project | `onVerificationStatusChange`, `onAccountStatusChange` (doctor status emails) |
+
+> ⚠️ **Always deploy functions by name.** Both folders use the same codebase name, so a plain `firebase deploy --only functions` will offer to delete the other folder's functions. Answer **N** to any delete prompt.
 
 ```bash
-npm install -g firebase-tools     # one-time, if you don't have it
-firebase login
-cd medcheck-admin
-firebase deploy --only hosting
+firebase deploy --only functions:onDeactivationApproved,functions:onDoctorAccountRestricted
 ```
 
-It'll give you a live URL like `https://medcheckdata.web.app` when done.
+Emails are sent through Gmail using the `GMAIL_APP_PASSWORD` Firebase secret.
 
-## What this does NOT do yet
+## 7. Account management rules
 
-- **Doesn't notify the doctor** when approved/rejected. Your `FcmNotificationService.cs` already has a working pattern (`SendFcmMessageAsync`) for pushing a notification to one user by UID — wiring that in is a small follow-up once this is confirmed working, not included here to keep this batch of changes reviewable on its own.
-- **Doesn't gate doctor features by verification status** in the mobile app yet (blocking posting availability / accepting new patient links until Verified) — that's a separate change to the Doctor-side pages in MauiApp1, not this website.
+| Action | Where | Rules |
+|---|---|---|
+| **Approve / reject verification** | Verification | Approval requires the PRC license expiry date. Rejection requires a reason (shown to the doctor). |
+| **Suspend** | Doctor review panel | Requires a meaningful reason: 20–500 characters, at least 4 real words, no placeholders like "test" or "asdf". The form only shows **Cancel** and **Confirm suspension**. The doctor is signed out on every device (`onDoctorAccountRestricted` revokes their sessions) and sees a popup with the reason and admin contact email. |
+| **Request license renewal** | Doctor review panel | Same reason rules as suspension; the doctor is routed to re-upload their license. |
+| **Deactivate (admin-initiated)** | Doctor review panel | Separate workflow from suspension, with its own reason and confirm button. |
+| **Deactivation request (doctor-initiated)** | Deactivation Requests | **Cannot be approved while the doctor has linked patients**: Approve is disabled, the panel explains why and lists the patients, and a denial note is pre-filled. Linked patients are checked again at the moment of approval. Optional return date (max 90 days) lets the doctor reactivate themselves. |
+| **Reactivate** | Doctor review panel | Restores the account to Active. |
+
+Every action above is recorded in **Activity Logs** with the admin, affected doctor, reason, timestamp and the status change (e.g. `Suspended → Active`).
+
+Doctor emails greet the doctor as "Dr. <name>" exactly once. Stored names already include "Dr.", so templates must use the name formatter instead of adding another "Dr.".
+
+## 8. Known gaps
+
+- **Database security rules** aren't kept in this repo; they live only in the Firebase console. They should block suspended doctors from writing data and stop doctors from changing their own `verificationStatus` / `accountStatus`.
+- The two Cloud Functions folders should eventually be merged into one to remove the delete-on-deploy risk.
