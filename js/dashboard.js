@@ -1103,24 +1103,69 @@ async function openDeactivationPanel(d) {
 
   deactivationPatientsWarning.textContent = "Checking linked patients…";
   deactivationPatientsList.innerHTML = "";
+  // Approval stays locked until the linked-patient check says it's safe.
+  setDeactivationApprovalBlocked(true, "Checking linked patients…");
 
   overlay.classList.add("visible");
   deactivationPanel.classList.add("visible");
 
-  const snap = await get(ref(db, `${d.uid}/linkedPatients`));
-  if (!snap.exists()) {
+  let entries;
+  try {
+    entries = await fetchLinkedPatients(d.uid);
+  } catch (err) {
+    console.error(err);
+    if (activeDeactivationUid !== d.uid) return;
     deactivationPatientsWarning.innerHTML =
-      '<span style="color:#166534;">No patients currently linked — safe to approve.</span>';
+      '<span style="color:#991b1b;font-weight:700;">Couldn\'t check linked patients.</span> Approval is disabled until the check succeeds — close and reopen this request to try again.';
+    setDeactivationApprovalBlocked(true, "Couldn't verify linked patients");
     return;
   }
-  const entries = Object.entries(snap.val());
-  deactivationPatientsWarning.innerHTML = `<span style="color:#991b1b;font-weight:700;">⚠ ${entries.length} patient${entries.length === 1 ? "" : "s"} still linked.</span> Approving will leave them connected — there is currently no way to reassign them to another doctor, so make sure that's acceptable before approving.`;
+  // The admin may have closed or switched requests while this was loading.
+  if (activeDeactivationUid !== d.uid) return;
+
+  if (entries.length === 0) {
+    deactivationPatientsWarning.innerHTML =
+      '<span style="color:#166534;">No patients currently linked — safe to approve.</span>';
+    setDeactivationApprovalBlocked(false);
+    return;
+  }
+
+  const count = `${entries.length} active patient${entries.length === 1 ? "" : "s"}`;
+  deactivationPatientsWarning.innerHTML =
+    `<span style="color:#991b1b;font-weight:700;">⛔ This request can't be approved — the doctor still has ${count} linked.</span><br>` +
+    `A doctor can't be deactivated while patients depend on them, because those patients would be left without a doctor. ` +
+    `Ask the doctor to unlink or hand over these patients first, then they can submit a new request. ` +
+    `Use <strong>Deny</strong> to close this request — a note for the doctor has been filled in below.`;
   deactivationPatientsList.innerHTML = entries
     .map(
       ([, p]) =>
         `<div class="claim-row"><div class="k">${escapeHtml(p.name || "Patient")}</div><div class="v mono">${escapeHtml(p.patientcode || "—")}</div></div>`,
     )
     .join("");
+  setDeactivationApprovalBlocked(true, "Can't approve — patients still linked");
+
+  // Pre-fill the denial note (required for Deny) so the admin can deny in one
+  // click; it's still editable and only filled if the admin hasn't typed yet.
+  if (!deactivationAdminNote.value.trim()) {
+    deactivationAdminNote.value =
+      `Your deactivation request can't be approved because you still have ${count} linked to your account. ` +
+      `Please unlink or hand over your patients first, then submit a new request.`;
+  }
+}
+
+async function fetchLinkedPatients(uid) {
+  const snap = await get(ref(db, `${uid}/linkedPatients`));
+  if (!snap.exists()) return [];
+  return Object.entries(snap.val() || {});
+}
+
+const DEACTIVATION_APPROVE_LABEL = "Approve deactivation";
+function setDeactivationApprovalBlocked(blocked, label) {
+  deactivationApproveBtn.disabled = blocked;
+  deactivationApproveBtn.textContent = blocked
+    ? label || DEACTIVATION_APPROVE_LABEL
+    : DEACTIVATION_APPROVE_LABEL;
+  deactivationApproveBtn.title = blocked ? label || "" : "";
 }
 
 function closeDeactivationPanel() {
@@ -1140,7 +1185,20 @@ deactivationApproveBtn.addEventListener("click", async () => {
   const returnDate = dateStr ? new Date(dateStr + "T00:00:00").getTime() : null;
 
   deactivationApproveBtn.disabled = true;
+  let approved = false;
   try {
+    // Re-check right before writing: a patient may have linked since the
+    // panel opened. Any linked patient blocks approval.
+    const linked = await fetchLinkedPatients(uid);
+    if (linked.length > 0) {
+      showToast(
+        `Can't approve — ${linked.length} patient${linked.length === 1 ? " is" : "s are"} still linked to this doctor.`,
+        true,
+      );
+      if (activeDeactivationUid === uid) openDeactivationPanel(doctor);
+      return;
+    }
+
     await update(ref(db, uid), {
       accountStatus: "Deactivated",
       "deactivationRequest/status": "Approved",
@@ -1169,6 +1227,7 @@ deactivationApproveBtn.addEventListener("click", async () => {
         ? "Deactivation approved — doctor can reactivate themselves once the return date arrives."
         : "Deactivation approved — reactivation needs an admin.",
     );
+    approved = true;
     closeDeactivationPanel();
   } catch (err) {
     console.error(err);
@@ -1177,7 +1236,11 @@ deactivationApproveBtn.addEventListener("click", async () => {
       true,
     );
   } finally {
-    deactivationApproveBtn.disabled = false;
+    // Only re-enable after a successful approval or a write error. When
+    // approval was blocked, openDeactivationPanel() owns the button state.
+    if (approved || deactivationApproveBtn.textContent === DEACTIVATION_APPROVE_LABEL) {
+      deactivationApproveBtn.disabled = false;
+    }
   }
 });
 
