@@ -134,6 +134,20 @@
         color: #1d4ed8;
         font-weight: 600;
       }
+      /* Count badge on a sidebar item; hidden while the count is 0. */
+      .nav-badge {
+        display: none;
+        margin-left: auto;
+        min-width: 22px;
+        padding: 1px 7px;
+        border-radius: 20px;
+        background: #fee2e2;
+        color: #991b1b;
+        font-size: 11px;
+        font-weight: 700;
+        text-align: center;
+        line-height: 18px;
+      }
       .nav-icon {
         display: flex;
         align-items: center;
@@ -473,6 +487,11 @@
               </svg>
             </span>
             Verification
+            <span
+              class="nav-badge"
+              id="count-verification-badge"
+              title="Doctors waiting for verification"
+            ></span>
           </button>
           <button class="nav-item" data-view="deactivation">
             <span class="nav-icon">
@@ -489,9 +508,9 @@
             </span>
             Deactivation Requests
             <span
-              class="count"
+              class="nav-badge"
               id="count-deactivation-badge"
-              style="margin-left: auto; background: #fee2e2; color: #991b1b"
+              title="Deactivation requests waiting for review"
             ></span>
           </button>
           <button class="nav-item" data-view="doctors">
@@ -529,6 +548,11 @@
               </svg>
             </span>
             License Renewals
+            <span
+              class="nav-badge"
+              id="count-renewals-badge"
+              title="Renewals submitted and waiting for review"
+            ></span>
           </button>
           <button class="nav-item" data-view="stats">
             <span class="nav-icon">

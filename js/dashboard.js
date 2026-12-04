@@ -813,6 +813,7 @@ function renderVerificationView() {
   document.getElementById("count-pending").textContent = counts.Pending || 0;
   document.getElementById("count-verified").textContent = counts.Verified || 0;
   document.getElementById("count-rejected").textContent = counts.Rejected || 0;
+  setNavBadge("count-verification-badge", counts.Pending || 0);
 
   let filtered = allDoctors.filter(
     (d) => d.verificationStatus === activeStatusTab,
@@ -947,6 +948,7 @@ function renderRenewalsView() {
     awaitingUpload.length;
   document.getElementById("count-pending-review").textContent =
     pendingReview.length;
+  setNavBadge("count-renewals-badge", pendingReview.length);
 
   let filtered =
     activeRenewalTab === "awaiting-upload" ? awaitingUpload : pendingReview;
@@ -982,6 +984,14 @@ function renderRenewalsView() {
 
   filtered.forEach((d) => renewalsTableBody.appendChild(buildRow(d)));
 }
+// Sidebar count badge: shows the number, hidden at 0.
+function setNavBadge(id, count) {
+  const badge = document.getElementById(id);
+  if (!badge) return;
+  badge.textContent = count ? String(count) : "";
+  badge.style.display = count ? "inline-block" : "none";
+}
+
 // ── Deactivation requests ────────────────────────────────────────────
 let deactivationSearchTerm = "";
 
@@ -998,9 +1008,7 @@ function getPendingDeactivations() {
 
 function renderDeactivationView() {
   const pending = getPendingDeactivations();
-  const badge = document.getElementById("count-deactivation-badge");
-  badge.textContent = pending.length || "";
-  badge.style.display = pending.length ? "inline-block" : "none";
+  setNavBadge("count-deactivation-badge", pending.length);
 
   let filtered = pending;
   if (deactivationSearchTerm) {
