@@ -189,6 +189,15 @@ const approveConfirmModal = document.getElementById("approve-confirm-modal");
 const approveCancelBtn = document.getElementById("approve-cancel-btn");
 const approveConfirmBtn = document.getElementById("approve-confirm-btn");
 const approveExpiryInput = document.getElementById("approve-expiry-input");
+const approveModalTitle = document.getElementById("approve-modal-title");
+const approveModalText = document.getElementById("approve-modal-text");
+const approveExpiryLabel = document.getElementById("approve-expiry-label");
+const btnApproveRenewal = document.getElementById("btn-approve-renewal");
+const btnRejectRenewal = document.getElementById("btn-reject-renewal");
+
+// The approve dialog is shared: "verify" approves a Pending application,
+// "renewal" approves a submitted license renewal (with the new expiry date).
+let approveMode = "verify";
 
 const reactivateConfirmModal = document.getElementById(
   "reactivate-confirm-modal",
@@ -442,6 +451,8 @@ const ACTIVITY_CATEGORY_MAP = {
   ADMIN_DOCTOR_APPROVED: "Admin Action",
   ADMIN_DOCTOR_REJECTED: "Admin Action",
   ADMIN_REQUESTED_RENEWAL: "Admin Action",
+  ADMIN_RENEWAL_APPROVED: "Admin Action",
+  ADMIN_RENEWAL_REJECTED: "Admin Action",
   ADMIN_DOCTOR_SUSPENDED: "Admin Action",
   ADMIN_DOCTOR_REACTIVATED: "Admin Action",
   ADMIN_CREATED: "Admin Action",
@@ -460,6 +471,7 @@ const ACTIVITY_CATEGORY_MAP = {
 const SEVERITY_BY_TYPE = {
   ADMIN_DOCTOR_REJECTED: "warning",
   ADMIN_REQUESTED_RENEWAL: "warning",
+  ADMIN_RENEWAL_REJECTED: "warning",
   ADMIN_DOCTOR_SUSPENDED: "warning",
   ADMIN_REVOKED: "warning",
   ADMIN_CREATED: "warning",
@@ -1599,6 +1611,12 @@ function applyReviewButtonsForState(d) {
   const isSuspended = isVerified && d.accountStatus === "Suspended";
   const isDeactivated = isVerified && d.accountStatus === "Deactivated";
   const isLockedOut = isSuspended || isDeactivated;
+  // A renewed license was uploaded and waits for review: it is approved
+  // (with the new expiry date) or rejected (with a reason), not just reactivated.
+  const isRenewalSubmitted =
+    isSuspended &&
+    d.suspensionCategory === "license-renewal" &&
+    !!d.renewalSubmittedAt;
 
   btnApprove.style.display = isPending ? "block" : "none";
   btnReject.style.display = isPending ? "block" : "none";
@@ -1606,7 +1624,10 @@ function applyReviewButtonsForState(d) {
   btnDeactivate.style.display = isVerified && !isLockedOut ? "block" : "none";
   btnRequestRenewal.style.display =
     isVerified && !isLockedOut ? "block" : "none";
-  btnReactivate.style.display = isLockedOut ? "block" : "none";
+  btnReactivate.style.display =
+    isLockedOut && !isRenewalSubmitted ? "block" : "none";
+  btnApproveRenewal.style.display = isRenewalSubmitted ? "block" : "none";
+  btnRejectRenewal.style.display = isRenewalSubmitted ? "block" : "none";
 }
 
 // ── Review panel ─────────────────────────────────────────────────────
@@ -1793,12 +1814,37 @@ document.addEventListener("keydown", (e) => {
 });
 
 // ── Approve — confirm step (parity with sign-out / suspend) ─────────
-btnApprove.addEventListener("click", () => {
-  if (!activeReviewUid) return;
+function openApproveModal(mode) {
+  approveMode = mode;
+  if (mode === "renewal") {
+    approveModalTitle.textContent = "Approve this license renewal?";
+    approveModalText.textContent =
+      "Check the renewed PRC license first. Approving lifts the suspension, so the doctor gets full access again and is emailed that the account is reactivated.";
+    approveExpiryLabel.textContent = "New PRC license expiry date";
+  } else {
+    approveModalTitle.textContent = "Approve this doctor?";
+    approveModalText.textContent =
+      "They'll get full account access immediately - able to post consultations and connect with patients.";
+    approveExpiryLabel.textContent = "PRC license expiry date";
+  }
   approveExpiryInput.value = "";
   overlay.classList.add("visible");
   approveConfirmModal.classList.add("visible");
+}
+
+btnApprove.addEventListener("click", () => {
+  if (!activeReviewUid) return;
+  openApproveModal("verify");
 });
+
+btnApproveRenewal.addEventListener("click", () => {
+  if (!activeReviewUid) return;
+  openApproveModal("renewal");
+});
+
+btnRejectRenewal.addEventListener("click", () =>
+  openReasonStep("reject-renewal"),
+);
 
 approveCancelBtn.addEventListener("click", () => {
   overlay.classList.remove("visible");
@@ -1812,6 +1858,23 @@ approveConfirmBtn.addEventListener("click", async () => {
     return;
   }
   const licenseExpiryDate = new Date(expiryStr + "T00:00:00").getTime();
+  if (approveMode === "renewal") {
+    // A renewed license must still be valid; an expired date means the
+    // upload isn't the renewed license, so it should be rejected instead.
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    if (licenseExpiryDate <= today.getTime()) {
+      showToast(
+        "The new expiry date must be after today. If the license is expired, reject the renewal instead.",
+        true,
+      );
+      return;
+    }
+    overlay.classList.remove("visible");
+    approveConfirmModal.classList.remove("visible");
+    await submitApproveRenewal(licenseExpiryDate);
+    return;
+  }
   overlay.classList.remove("visible");
   approveConfirmModal.classList.remove("visible");
   await submitDecision("Verified", "", licenseExpiryDate);
@@ -1836,6 +1899,13 @@ const REASON_STEP_CONFIG = {
       "e.g. PRC license expired on [date] — please upload your renewed license.",
     confirmText: "Request renewal",
   },
+  "reject-renewal": {
+    label:
+      "Why the renewed license wasn't accepted (shown to the doctor, who stays suspended and can upload again)",
+    placeholder:
+      "e.g. The photo is blurry and the expiry date can't be read. Please upload a clear photo of your renewed PRC ID.",
+    confirmText: "Reject renewal",
+  },
   deactivate: {
     label:
       "Admin-initiated deactivation — reason (shown to the doctor and kept in the audit log). Use this when the doctor can't access the app or request it themselves.",
@@ -1852,7 +1922,11 @@ function openReasonStep(action) {
   actionReasonLabel.textContent = config.label;
   actionReasonInput.placeholder = config.placeholder;
   actionReasonInput.value = "";
-  if (action === "suspend" || action === "request-renewal") {
+  if (
+    action === "suspend" ||
+    action === "request-renewal" ||
+    action === "reject-renewal"
+  ) {
     actionReasonInput.maxLength = SUSPEND_REASON_MAX_CHARS;
   } else {
     actionReasonInput.removeAttribute("maxlength");
@@ -1871,6 +1945,8 @@ function openReasonStep(action) {
   btnDeactivate.style.display = "none";
   btnReactivate.style.display = "none";
   btnRequestRenewal.style.display = "none";
+  btnApproveRenewal.style.display = "none";
+  btnRejectRenewal.style.display = "none";
   actionReasonInput.focus();
 }
 
@@ -1985,8 +2061,22 @@ btnConfirmAction.addEventListener("click", async () => {
       return;
     }
   }
+  // The doctor reads this reason to fix the upload, so it must say what's wrong.
+  if (activeReasonAction === "reject-renewal") {
+    const words = reason.match(/[A-Za-zÀ-ÿ]{2,}/g) || [];
+    if (reason.length < 15 || words.length < 3) {
+      const error =
+        "Explain what's wrong with the renewed license in a short sentence, so the doctor knows what to upload.";
+      showReasonError(error);
+      showToast(error, true);
+      actionReasonInput.focus();
+      return;
+    }
+  }
   showReasonError(null);
-  if (activeReasonAction === "reject") {
+  if (activeReasonAction === "reject-renewal") {
+    await submitRejectRenewal(reason);
+  } else if (activeReasonAction === "reject") {
     await submitDecision("Rejected", reason);
   } else if (activeReasonAction === "suspend") {
     await submitSuspend(reason);
@@ -2051,6 +2141,94 @@ async function submitDecision(status, reason, licenseExpiryDate) {
     );
   } finally {
     approveConfirmBtn.disabled = false;
+    btnConfirmAction.disabled = false;
+  }
+}
+
+// ── License renewal review: approve with the new expiry date, or reject ──
+async function submitApproveRenewal(licenseExpiryDate) {
+  const uid = activeReviewUid;
+  const doctor = allDoctors.find((d) => d.uid === uid);
+  if (!doctor) return;
+
+  approveConfirmBtn.disabled = true;
+  try {
+    // accountStatus Suspended → Active also sends the existing
+    // "account reactivated" email (onAccountStatusChange).
+    await update(ref(db, uid), {
+      accountStatus: "Active",
+      suspensionReason: null,
+      suspensionCategory: null,
+      renewalSubmittedAt: null,
+      licenseExpiryDate,
+    });
+    await writeAuditLog({
+      activityType: "ADMIN_RENEWAL_APPROVED",
+      category: "Admin Action",
+      description: `Approved the license renewal of ${doctor.name}`,
+      status: "Renewal approved",
+      severity: "info",
+      targetUid: uid,
+      targetName: doctor.name,
+      reason: "",
+      changes: {
+        accountStatus: { from: "Suspended", to: "Active" },
+        licenseExpiryDate: {
+          from: doctor.licenseExpiryDate
+            ? new Date(doctor.licenseExpiryDate).toLocaleDateString()
+            : "—",
+          to: new Date(licenseExpiryDate).toLocaleDateString(),
+        },
+      },
+    });
+    showToast("Renewal approved — the doctor's account is active again.");
+    closeReviewPanel();
+  } catch (err) {
+    console.error(err);
+    showToast(
+      "Couldn't approve this renewal. Check your connection and try again.",
+      true,
+    );
+  } finally {
+    approveConfirmBtn.disabled = false;
+  }
+}
+
+async function submitRejectRenewal(reason) {
+  const uid = activeReviewUid;
+  const doctor = allDoctors.find((d) => d.uid === uid);
+  if (!doctor) return;
+
+  btnConfirmAction.disabled = true;
+  try {
+    // The account stays Suspended for license renewal. Clearing
+    // renewalSubmittedAt moves the doctor back to "Awaiting Upload" and lets
+    // them submit again; the renewal form shows suspensionReason to them.
+    await update(ref(db, uid), {
+      suspensionReason: `Your renewed license was not accepted: ${reason} Please upload your renewed PRC license again.`,
+      renewalSubmittedAt: null,
+    });
+    await writeAuditLog({
+      activityType: "ADMIN_RENEWAL_REJECTED",
+      category: "Admin Action",
+      description: `Rejected the license renewal of ${doctor.name}`,
+      status: "Renewal rejected",
+      severity: "warning",
+      targetUid: uid,
+      targetName: doctor.name,
+      reason,
+    });
+    showToast(
+      "Renewal rejected — the doctor stays suspended and can upload again.",
+    );
+    closeReviewPanel();
+  } catch (err) {
+    console.error(err);
+    showToast(
+      "Couldn't reject this renewal. Check your connection and try again.",
+      true,
+    );
+  } finally {
     btnConfirmAction.disabled = false;
   }
 }

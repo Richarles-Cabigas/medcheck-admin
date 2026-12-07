@@ -936,6 +936,16 @@
         <button class="btn-approve" id="btn-reactivate" style="display: none">
           Reactivate account
         </button>
+        <button class="btn-reject" id="btn-reject-renewal" style="display: none">
+          Reject renewal
+        </button>
+        <button
+          class="btn-approve"
+          id="btn-approve-renewal"
+          style="display: none"
+        >
+          Approve renewal
+        </button>
         <button
           class="btn-cancel"
           id="btn-request-renewal"
@@ -1072,8 +1082,8 @@
 
     <div class="confirm-modal" id="approve-confirm-modal">
       <div class="confirm-modal-icon">✓</div>
-      <h3>Approve this doctor?</h3>
-      <p>
+      <h3 id="approve-modal-title">Approve this doctor?</h3>
+      <p id="approve-modal-text">
         They'll get full account access immediately - able to post consultations
         and connect with patients.
       </p>
@@ -1087,6 +1097,7 @@
             color: var(--slate-600);
             margin-bottom: 6px;
           "
+          id="approve-expiry-label"
           >PRC license expiry date</label
         >
         <input
