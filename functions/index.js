@@ -177,3 +177,62 @@ exports.onDoctorAccountRestricted = onValueWritten(
     }
   },
 );
+
+// A verified doctor's credential update ({uid}/credentialUpdate) was approved
+// or rejected in the Admin Portal: email the doctor the decision. The doctor
+// stays verified either way.
+exports.onCredentialUpdateDecision = onValueWritten(
+  {
+    ref: "/{uid}/credentialUpdate/status",
+    secrets: [GMAIL_APP_PASSWORD],
+  },
+  async (event) => {
+    const before = event.data.before.val();
+    const after = event.data.after.val();
+    if ((after !== "Approved" && after !== "Rejected") || before === after) {
+      return;
+    }
+
+    const uid = event.params.uid;
+    const doctor = (await admin.database().ref(`/${uid}`).once("value")).val();
+    if (!doctor || !doctor.email) {
+      console.error(`No doctor/email found for uid ${uid}`);
+      return;
+    }
+    const name = escapeHtml(formatDoctorName(doctor.name));
+
+    const html =
+      after === "Approved"
+        ? `
+      <div style="font-family:Arial,sans-serif;color:#0f172a;max-width:520px;margin:0 auto;">
+        <h2 style="margin:0 0 12px;">Credential update approved</h2>
+        <p>Hi ${name},</p>
+        <p>Your credential update was reviewed and <strong>approved</strong>. Your MedCheck profile now shows the new details, and your account stays verified.</p>
+        <p>Contact medchecksupport@gmail.com if you have questions.</p>
+        <p style="margin-top:24px;color:#64748b;font-size:13px;">— The MedCheck Team</p>
+      </div>`
+        : `
+      <div style="font-family:Arial,sans-serif;color:#0f172a;max-width:520px;margin:0 auto;">
+        <h2 style="margin:0 0 12px;">Credential update not approved</h2>
+        <p>Hi ${name},</p>
+        <p>Your credential update was reviewed and <strong>could not be approved</strong>. Your account stays verified with your current details.</p>
+        <p><strong>Reason from the admin team:</strong><br>${escapeHtml(doctor.credentialUpdate?.reason || "No reason was provided.")}</p>
+        <p>You can send a corrected update from your profile in the app. Contact medchecksupport@gmail.com if you have questions.</p>
+        <p style="margin-top:24px;color:#64748b;font-size:13px;">— The MedCheck Team</p>
+      </div>`;
+
+    try {
+      await buildTransport().sendMail({
+        from: `"${FROM_NAME}" <${FROM_EMAIL}>`,
+        to: doctor.email,
+        subject:
+          after === "Approved"
+            ? "Your MedCheck credential update was approved"
+            : "Your MedCheck credential update was not approved",
+        html,
+      });
+    } catch (err) {
+      console.error("Gmail send error:", err);
+    }
+  },
+);

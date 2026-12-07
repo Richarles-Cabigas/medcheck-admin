@@ -193,6 +193,14 @@ const approveModalTitle = document.getElementById("approve-modal-title");
 const approveModalText = document.getElementById("approve-modal-text");
 const approveExpiryLabel = document.getElementById("approve-expiry-label");
 const btnApproveRenewal = document.getElementById("btn-approve-renewal");
+const btnApproveUpdate = document.getElementById("btn-approve-update");
+const btnRejectUpdate = document.getElementById("btn-reject-update");
+const viewUpdates = document.getElementById("view-updates");
+const updatesSearchInput = document.getElementById("updates-search-input");
+const updatesTableBody = document.getElementById("updates-table-body");
+const claimLabel = document.getElementById("claim-label");
+const documentsLabel = document.getElementById("documents-label");
+let updatesSearchTerm = "";
 const btnRejectRenewal = document.getElementById("btn-reject-renewal");
 
 // The approve dialog is shared: "verify" approves a Pending application,
@@ -312,6 +320,7 @@ navItems.forEach((item) => {
     viewVerification.style.display = view === "verification" ? "block" : "none";
     viewDoctors.style.display = view === "doctors" ? "block" : "none";
     viewRenewals.style.display = view === "renewals" ? "block" : "none";
+    viewUpdates.style.display = view === "updates" ? "block" : "none";
     viewDeactivation.style.display = view === "deactivation" ? "block" : "none";
     viewStats.style.display = view === "stats" ? "block" : "none";
     viewActivity.style.display = view === "activity" ? "block" : "none";
@@ -358,6 +367,11 @@ function startListening() {
           suspensionCategory: val.suspensionCategory || "",
           renewalSubmittedAt: val.renewalSubmittedAt || 0,
           deactivationRequest: val.deactivationRequest || null,
+          governmentIdType: val.governmentIdType || "",
+          // A verified doctor's proposed credential changes (status
+          // "Pending" / "Approved" / "Rejected"); the approved fields above
+          // stay in force until an admin approves it.
+          credentialUpdate: val.credentialUpdate || null,
         });
       });
 
@@ -365,6 +379,7 @@ function startListening() {
       renderSpecializationTabs();
       renderDoctorsView();
       renderRenewalsView();
+      renderUpdatesView();
       renderDeactivationView();
       renderStatsView();
 
@@ -453,6 +468,8 @@ const ACTIVITY_CATEGORY_MAP = {
   ADMIN_REQUESTED_RENEWAL: "Admin Action",
   ADMIN_RENEWAL_APPROVED: "Admin Action",
   ADMIN_RENEWAL_REJECTED: "Admin Action",
+  ADMIN_CREDENTIAL_UPDATE_APPROVED: "Admin Action",
+  ADMIN_CREDENTIAL_UPDATE_REJECTED: "Admin Action",
   ADMIN_DOCTOR_SUSPENDED: "Admin Action",
   ADMIN_DOCTOR_REACTIVATED: "Admin Action",
   ADMIN_CREATED: "Admin Action",
@@ -472,6 +489,7 @@ const SEVERITY_BY_TYPE = {
   ADMIN_DOCTOR_REJECTED: "warning",
   ADMIN_REQUESTED_RENEWAL: "warning",
   ADMIN_RENEWAL_REJECTED: "warning",
+  ADMIN_CREDENTIAL_UPDATE_REJECTED: "warning",
   ADMIN_DOCTOR_SUSPENDED: "warning",
   ADMIN_REVOKED: "warning",
   ADMIN_CREATED: "warning",
@@ -943,6 +961,81 @@ function renderStatsView() {
   renderGrowthChart();
   renderSpecializationChart();
 }
+// ── Credential updates (verified doctors' proposed changes) ─────────
+function hasPendingUpdate(d) {
+  return (
+    d.verificationStatus === "Verified" &&
+    !!d.credentialUpdate &&
+    d.credentialUpdate.status === "Pending"
+  );
+}
+
+// Firebase returns an array for dense keys and an object for sparse ones.
+function docArray(v) {
+  if (Array.isArray(v)) return v.filter(Boolean);
+  if (v && typeof v === "object") return Object.values(v).filter(Boolean);
+  return [];
+}
+
+function renderUpdatesView() {
+  const pending = allDoctors
+    .filter(hasPendingUpdate)
+    .sort(
+      (a, b) =>
+        (a.credentialUpdate.submittedAt || 0) -
+        (b.credentialUpdate.submittedAt || 0),
+    );
+  setNavBadge("count-updates-badge", pending.length);
+
+  const filtered = updatesSearchTerm
+    ? pending.filter(
+        (d) =>
+          d.name.toLowerCase().includes(updatesSearchTerm) ||
+          d.licenseNumber.toLowerCase().includes(updatesSearchTerm) ||
+          d.email.toLowerCase().includes(updatesSearchTerm),
+      )
+    : pending;
+
+  updatesTableBody.innerHTML = "";
+  if (filtered.length === 0) {
+    updatesTableBody.appendChild(
+      buildEmptyRow(
+        updatesSearchTerm ? "🔍" : "✅",
+        updatesSearchTerm ? "No matching doctors" : "No credential updates",
+        updatesSearchTerm
+          ? "Try a different name, license number, or email."
+          : "Credential updates sent by verified doctors will appear here.",
+      ),
+    );
+    return;
+  }
+  filtered.forEach((d) => {
+    const tr = buildRow(d);
+    const badge = tr.querySelector(".badge");
+    if (badge) {
+      badge.className = "badge pending";
+      badge.textContent = "Update to review";
+    }
+    const sent = d.credentialUpdate.submittedAt;
+    const dateCell = tr.querySelector(".doctor-row-date");
+    if (dateCell) {
+      dateCell.textContent = sent
+        ? new Date(sent).toLocaleDateString(undefined, {
+            month: "short",
+            day: "numeric",
+            year: "numeric",
+          })
+        : "—";
+    }
+    updatesTableBody.appendChild(tr);
+  });
+}
+
+updatesSearchInput.addEventListener("input", () => {
+  updatesSearchTerm = updatesSearchInput.value.trim().toLowerCase();
+  renderUpdatesView();
+});
+
 function renderRenewalsView() {
   const isRenewalSuspended = (d) =>
     d.verificationStatus === "Verified" &&
@@ -1628,6 +1721,10 @@ function applyReviewButtonsForState(d) {
     isLockedOut && !isRenewalSubmitted ? "block" : "none";
   btnApproveRenewal.style.display = isRenewalSubmitted ? "block" : "none";
   btnRejectRenewal.style.display = isRenewalSubmitted ? "block" : "none";
+  // A verified doctor's waiting credential update.
+  const updateWaiting = hasPendingUpdate(d);
+  btnApproveUpdate.style.display = updateWaiting ? "block" : "none";
+  btnRejectUpdate.style.display = updateWaiting ? "block" : "none";
 }
 
 // ── Review panel ─────────────────────────────────────────────────────
@@ -1661,7 +1758,22 @@ function openReviewPanel(d, fromRefresh) {
   claimPhone.textContent = d.phone;
   claimEmail.textContent = d.email;
 
-  activeDocs = buildDocumentList(d);
+  // A verified doctor's waiting credential update: show the proposed
+  // details (changes marked against the approved ones) and its documents.
+  const upd = hasPendingUpdate(d) ? d.credentialUpdate : null;
+  claimLabel.textContent = upd
+    ? "Proposed details (changes marked)"
+    : "Claimed details";
+  documentsLabel.textContent = upd
+    ? "Documents in the update"
+    : "Submitted documents";
+  if (upd) applyUpdateComparison(d, upd);
+
+  activeDocs = buildDocumentList(
+    upd
+      ? { ...upd, supportingDocuments: docArray(upd.supportingDocuments) }
+      : d,
+  );
   renderDocGrid(activeDocs);
 
   // Decision history line.
@@ -1686,6 +1798,16 @@ function openReviewPanel(d, fromRefresh) {
     decisionHistory.style.display = "block";
   } else {
     decisionHistory.style.display = "none";
+  }
+  if (upd) {
+    const sent = upd.submittedAt
+      ? new Date(upd.submittedAt).toLocaleString()
+      : "an unknown date";
+    const changed = listUpdateChanges(d, upd);
+    decisionHistory.textContent =
+      `Credential update sent on ${sent}. Changed: ${changed.length ? changed.join(", ") : "nothing detected"}. ` +
+      "The doctor stays verified on the current details until you decide. Approving replaces them; rejecting keeps them.";
+    decisionHistory.style.display = "block";
   }
 
   if (!fromRefresh) {
@@ -1717,6 +1839,57 @@ overlay.addEventListener("click", () => {
 });
 
 // ── Document gallery + lightbox ─────────────────────────────────────
+// ── Credential update comparison (approved details vs the proposal) ──
+const UPDATE_FIELDS = [
+  ["licenseNumber", "License number"],
+  ["specialization", "Specialization"],
+  ["professionalTitle", "Professional title"],
+  ["yearsOfExperience", "Years of experience"],
+  ["clinicAffiliation", "Clinic / hospital"],
+  ["governmentIdType", "Government ID type"],
+];
+
+function sameValue(a, b) {
+  return String(a ?? "").trim() === String(b ?? "").trim();
+}
+
+function listUpdateChanges(d, upd) {
+  const changed = UPDATE_FIELDS.filter(([k]) => !sameValue(d[k], upd[k])).map(
+    ([, label]) => label,
+  );
+  if (!sameValue(d.prcIdImageUrl, upd.prcIdImageUrl)) changed.push("PRC ID front");
+  if (!sameValue(d.prcIdBackImageUrl, upd.prcIdBackImageUrl)) changed.push("PRC ID back");
+  if (!sameValue(d.governmentIdImageUrl, upd.governmentIdImageUrl)) changed.push("Government ID");
+  const urls = (list) =>
+    docArray(list)
+      .map((x) => x.downloadUrl || "")
+      .sort()
+      .join("|");
+  if (urls(d.supportingDocuments) !== urls(upd.supportingDocuments)) {
+    changed.push("Supporting documents");
+  }
+  return changed;
+}
+
+function showCompared(el, oldValue, newValue) {
+  const shown = String(newValue ?? "").trim() || "—";
+  if (sameValue(oldValue, newValue)) {
+    el.textContent = shown;
+    return;
+  }
+  el.innerHTML =
+    `<span>${escapeHtml(shown)}</span>` +
+    `<div style="font-size:11.5px;color:#b45309;margin-top:2px;font-family:inherit;">Changed · was ${escapeHtml(String(oldValue ?? "").trim() || "—")}</div>`;
+}
+
+function applyUpdateComparison(d, upd) {
+  showCompared(claimTitle, d.professionalTitle, upd.professionalTitle);
+  showCompared(claimLicense, d.licenseNumber, upd.licenseNumber);
+  showCompared(claimSpecialization, d.specialization, upd.specialization);
+  showCompared(claimExperience, d.yearsOfExperience, upd.yearsOfExperience);
+  showCompared(claimClinic, d.clinicAffiliation, upd.clinicAffiliation);
+}
+
 function buildDocumentList(d) {
   const docs = [];
   if (d.prcIdImageUrl) {
@@ -1821,6 +1994,11 @@ function openApproveModal(mode) {
     approveModalText.textContent =
       "Check the renewed PRC license first. Approving lifts the suspension, so the doctor gets full access again and is emailed that the account is reactivated.";
     approveExpiryLabel.textContent = "New PRC license expiry date";
+  } else if (mode === "update") {
+    approveModalTitle.textContent = "Approve this credential update?";
+    approveModalText.textContent =
+      "The doctor's details and documents are replaced by the ones in the update, and the specialization their patients see is updated. The doctor stays verified throughout.";
+    approveExpiryLabel.textContent = "PRC license expiry date (check it on the license in the update)";
   } else {
     approveModalTitle.textContent = "Approve this doctor?";
     approveModalText.textContent =
@@ -1828,6 +2006,14 @@ function openApproveModal(mode) {
     approveExpiryLabel.textContent = "PRC license expiry date";
   }
   approveExpiryInput.value = "";
+  if (mode === "update") {
+    const d = allDoctors.find((x) => x.uid === activeReviewUid);
+    if (d && d.licenseExpiryDate) {
+      const e = new Date(d.licenseExpiryDate);
+      const pad = (n) => String(n).padStart(2, "0");
+      approveExpiryInput.value = `${e.getFullYear()}-${pad(e.getMonth() + 1)}-${pad(e.getDate())}`;
+    }
+  }
   overlay.classList.add("visible");
   approveConfirmModal.classList.add("visible");
 }
@@ -1846,6 +2032,15 @@ btnRejectRenewal.addEventListener("click", () =>
   openReasonStep("reject-renewal"),
 );
 
+btnApproveUpdate.addEventListener("click", () => {
+  if (!activeReviewUid) return;
+  openApproveModal("update");
+});
+
+btnRejectUpdate.addEventListener("click", () =>
+  openReasonStep("reject-update"),
+);
+
 approveCancelBtn.addEventListener("click", () => {
   overlay.classList.remove("visible");
   approveConfirmModal.classList.remove("visible");
@@ -1858,6 +2053,21 @@ approveConfirmBtn.addEventListener("click", async () => {
     return;
   }
   const licenseExpiryDate = new Date(expiryStr + "T00:00:00").getTime();
+  if (approveMode === "update") {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    if (licenseExpiryDate <= today.getTime()) {
+      showToast(
+        "The license expiry date must be after today. If the license in the update is expired, reject the update instead.",
+        true,
+      );
+      return;
+    }
+    overlay.classList.remove("visible");
+    approveConfirmModal.classList.remove("visible");
+    await submitApproveUpdate(licenseExpiryDate);
+    return;
+  }
   if (approveMode === "renewal") {
     // A renewed license must still be valid; an expired date means the
     // upload isn't the renewed license, so it should be rejected instead.
@@ -1899,6 +2109,13 @@ const REASON_STEP_CONFIG = {
       "e.g. PRC license expired on [date] — please upload your renewed license.",
     confirmText: "Request renewal",
   },
+  "reject-update": {
+    label:
+      "Why the update wasn't approved (shown to the doctor, who stays verified on the current details)",
+    placeholder:
+      "e.g. The new clinic can't be confirmed. Please add a certificate of employment from the clinic.",
+    confirmText: "Reject update",
+  },
   "reject-renewal": {
     label:
       "Why the renewed license wasn't accepted (shown to the doctor, who stays suspended and can upload again)",
@@ -1925,7 +2142,8 @@ function openReasonStep(action) {
   if (
     action === "suspend" ||
     action === "request-renewal" ||
-    action === "reject-renewal"
+    action === "reject-renewal" ||
+    action === "reject-update"
   ) {
     actionReasonInput.maxLength = SUSPEND_REASON_MAX_CHARS;
   } else {
@@ -1947,6 +2165,8 @@ function openReasonStep(action) {
   btnRequestRenewal.style.display = "none";
   btnApproveRenewal.style.display = "none";
   btnRejectRenewal.style.display = "none";
+  btnApproveUpdate.style.display = "none";
+  btnRejectUpdate.style.display = "none";
   actionReasonInput.focus();
 }
 
@@ -2062,11 +2282,14 @@ btnConfirmAction.addEventListener("click", async () => {
     }
   }
   // The doctor reads this reason to fix the upload, so it must say what's wrong.
-  if (activeReasonAction === "reject-renewal") {
+  if (
+    activeReasonAction === "reject-renewal" ||
+    activeReasonAction === "reject-update"
+  ) {
     const words = reason.match(/[A-Za-zÀ-ÿ]{2,}/g) || [];
     if (reason.length < 15 || words.length < 3) {
       const error =
-        "Explain what's wrong with the renewed license in a short sentence, so the doctor knows what to upload.";
+        "Explain what's wrong in a short sentence, so the doctor knows what to fix.";
       showReasonError(error);
       showToast(error, true);
       actionReasonInput.focus();
@@ -2074,7 +2297,9 @@ btnConfirmAction.addEventListener("click", async () => {
     }
   }
   showReasonError(null);
-  if (activeReasonAction === "reject-renewal") {
+  if (activeReasonAction === "reject-update") {
+    await submitRejectUpdate(reason);
+  } else if (activeReasonAction === "reject-renewal") {
     await submitRejectRenewal(reason);
   } else if (activeReasonAction === "reject") {
     await submitDecision("Rejected", reason);
@@ -2141,6 +2366,157 @@ async function submitDecision(status, reason, licenseExpiryDate) {
     );
   } finally {
     approveConfirmBtn.disabled = false;
+    btnConfirmAction.disabled = false;
+  }
+}
+
+// ── Credential update review: approve (copy the proposal in) or reject ──
+async function submitApproveUpdate(licenseExpiryDate) {
+  const uid = activeReviewUid;
+  const doctor = allDoctors.find((d) => d.uid === uid);
+  const upd = doctor && doctor.credentialUpdate;
+  if (!doctor || !upd || upd.status !== "Pending") {
+    showToast("This update is no longer waiting for review.", true);
+    return;
+  }
+
+  approveConfirmBtn.disabled = true;
+  try {
+    const now = Date.now();
+    const years =
+      upd.yearsOfExperience === undefined || upd.yearsOfExperience === ""
+        ? null
+        : upd.yearsOfExperience;
+    const docs = docArray(upd.supportingDocuments);
+    const changes = {};
+    UPDATE_FIELDS.forEach(([k]) => {
+      if (!sameValue(doctor[k], upd[k])) {
+        changes[k] = { from: doctor[k] || "—", to: upd[k] || "—" };
+      }
+    });
+
+    // One multi-path update: the approved fields are replaced, the old ones
+    // are kept in verificationHistory (same shape the apps write), and the
+    // proposal is marked Approved.
+    const paths = {
+      [`${uid}/licenseNumber`]: upd.licenseNumber || doctor.licenseNumber,
+      [`${uid}/prcNumber`]: upd.licenseNumber || doctor.licenseNumber,
+      [`${uid}/specialization`]: upd.specialization || doctor.specialization,
+      [`${uid}/professionalTitle`]: upd.professionalTitle || null,
+      [`${uid}/yearsOfExperience`]: years,
+      [`${uid}/clinicAffiliation`]: upd.clinicAffiliation || null,
+      [`${uid}/prcIdImageUrl`]: upd.prcIdImageUrl || doctor.prcIdImageUrl || null,
+      [`${uid}/prcIdBackImageUrl`]: upd.prcIdBackImageUrl || doctor.prcIdBackImageUrl || null,
+      [`${uid}/governmentIdImageUrl`]: upd.governmentIdImageUrl || doctor.governmentIdImageUrl || null,
+      [`${uid}/governmentIdType`]: upd.governmentIdType || doctor.governmentIdType || null,
+      [`${uid}/supportingDocuments`]: docs.length ? docs : null,
+      [`${uid}/licenseExpiryDate`]: licenseExpiryDate,
+      [`${uid}/verificationHistory/${now}`]: {
+        status: "Verified",
+        reason: "Credential update approved",
+        reviewedAt: doctor.reviewedAt || 0,
+        licenseNumber: doctor.licenseNumber,
+        specialization: doctor.specialization,
+        professionalTitle: doctor.professionalTitle || "",
+        yearsOfExperience: doctor.yearsOfExperience || "",
+        clinicAffiliation: doctor.clinicAffiliation || "",
+        prcIdImageUrl: doctor.prcIdImageUrl || "",
+        prcIdBackImageUrl: doctor.prcIdBackImageUrl || "",
+        governmentIdImageUrl: doctor.governmentIdImageUrl || "",
+        governmentIdType: doctor.governmentIdType || "",
+        supportingDocuments: doctor.supportingDocuments || [],
+        archivedAt: now,
+      },
+      [`${uid}/credentialUpdate/status`]: "Approved",
+      [`${uid}/credentialUpdate/reason`]: null,
+      [`${uid}/credentialUpdate/reviewedBy`]: currentAdminUid,
+      [`${uid}/credentialUpdate/reviewedByEmail`]: currentAdminEmail,
+      [`${uid}/credentialUpdate/reviewedAt`]: now,
+    };
+
+    // Patients keep a copy of the doctor's specialization under
+    // {patientId}/doctors/{doctorId}; update it only where that entry exists
+    // (writing into a missing entry would create a fake link).
+    const newSpec = upd.specialization || doctor.specialization;
+    let patientsUpdated = 0;
+    if (!sameValue(doctor.specialization, newSpec)) {
+      const linked = await fetchLinkedPatients(uid);
+      for (const [pid] of linked) {
+        const entry = await get(ref(db, `${pid}/doctors/${uid}`));
+        if (entry.exists()) {
+          paths[`${pid}/doctors/${uid}/specialization`] = newSpec;
+          patientsUpdated++;
+        }
+      }
+    }
+
+    await update(ref(db), paths);
+    await writeAuditLog({
+      activityType: "ADMIN_CREDENTIAL_UPDATE_APPROVED",
+      category: "Admin Action",
+      description: `Approved the credential update of ${doctor.name}`,
+      status: "Update approved",
+      severity: "info",
+      targetUid: uid,
+      targetName: doctor.name,
+      reason: "",
+      changes,
+    });
+    showToast(
+      patientsUpdated
+        ? `Update approved — details replaced and ${patientsUpdated} patient${patientsUpdated === 1 ? "" : "s"} updated.`
+        : "Update approved — the doctor's details were replaced.",
+    );
+    closeReviewPanel();
+  } catch (err) {
+    console.error(err);
+    showToast(
+      "Couldn't approve this update. Check your connection and try again.",
+      true,
+    );
+  } finally {
+    approveConfirmBtn.disabled = false;
+  }
+}
+
+async function submitRejectUpdate(reason) {
+  const uid = activeReviewUid;
+  const doctor = allDoctors.find((d) => d.uid === uid);
+  if (!doctor || !hasPendingUpdate(doctor)) {
+    showToast("This update is no longer waiting for review.", true);
+    return;
+  }
+
+  btnConfirmAction.disabled = true;
+  try {
+    // The approved details and the Verified status don't change; the doctor
+    // sees the reason on their profile and can send a corrected update.
+    await update(ref(db, `${uid}/credentialUpdate`), {
+      status: "Rejected",
+      reason,
+      reviewedBy: currentAdminUid,
+      reviewedByEmail: currentAdminEmail,
+      reviewedAt: Date.now(),
+    });
+    await writeAuditLog({
+      activityType: "ADMIN_CREDENTIAL_UPDATE_REJECTED",
+      category: "Admin Action",
+      description: `Rejected the credential update of ${doctor.name}`,
+      status: "Update rejected",
+      severity: "warning",
+      targetUid: uid,
+      targetName: doctor.name,
+      reason,
+    });
+    showToast("Update rejected — the doctor stays verified on the current details.");
+    closeReviewPanel();
+  } catch (err) {
+    console.error(err);
+    showToast(
+      "Couldn't reject this update. Check your connection and try again.",
+      true,
+    );
+  } finally {
     btnConfirmAction.disabled = false;
   }
 }
