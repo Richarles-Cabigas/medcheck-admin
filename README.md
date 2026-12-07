@@ -64,7 +64,7 @@ Then open `http://localhost:8080` in your browser.
 ## 6. Deploy
 
 ### Admin website — GitHub Pages
-The live dashboard is served by GitHub Pages from the `main` branch of this repo (`https://richarles-cabigas.github.io/medcheck-admin/`). To publish changes, commit and push to `main`; Pages updates within a minute or two (hard-refresh with Ctrl+F5).
+The live dashboard is served by GitHub Pages from the `main` branch of this repo (`https://richarles-cabigas.github.io/medcheck-admin/`). To publish changes, commit and push to `main`; Pages updates within a minute or two (hard-refresh with Ctrl+F5). When `js/dashboard.js` changes, also raise the `?v=` number on its `<script>` tag in `dashboard.html`, so browsers load the new script instead of a cached one.
 
 Everything in the repo is public on that site, so never commit secrets or backup copies (`*.bak*` is in `.gitignore`).
 
