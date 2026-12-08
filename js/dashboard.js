@@ -875,11 +875,11 @@ function renderVerificationView() {
     } else if (activeStatusTab === "Verified") {
       icon = "🩺";
       title = "No verified doctors yet";
-      desc = "Approved accounts will be listed here.";
+      desc = "Verified accounts will be listed here.";
     } else if (activeStatusTab === "Rejected") {
       icon = "🗂️";
-      title = "No Rejected Applications";
-      desc = "Doctor applications that have been rejected will appear here.";
+      title = "No Unsuccessful Verifications";
+      desc = "Applications marked Verification Unsuccessful will appear here.";
     }
 
     verificationTableBody.appendChild(buildEmptyRow(icon, title, desc));
@@ -2339,8 +2339,8 @@ async function submitDecision(status, reason, licenseExpiryDate) {
           ? "ADMIN_DOCTOR_APPROVED"
           : "ADMIN_DOCTOR_REJECTED",
       category: "Admin Action",
-      description: `${status === "Verified" ? "Approved" : "Marked verification unsuccessful for"} ${before?.name || "doctor"}`,
-      status: status === "Verified" ? "Approved" : displayLabel(status),
+      description: `${status === "Verified" ? "Verified" : "Marked verification unsuccessful for"} ${before?.name || "doctor"}`,
+      status: status === "Verified" ? "Verified" : displayLabel(status),
       severity: status === "Verified" ? "info" : "warning",
       targetUid: uid,
       targetName: before?.name || "",
