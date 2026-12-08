@@ -1431,7 +1431,7 @@ deactivationDenyBtn.addEventListener("click", async () => {
   const doctor = allDoctors.find((d) => d.uid === uid);
   if (!doctor) return;
 
-  const note = deactivationAdminNote.value.replace(/s+/g, " ").trim();
+  const note = deactivationAdminNote.value.replace(/\s+/g, " ").trim();
   const error = validateDenialReason(note);
   if (error) {
     resetDenyStep();
